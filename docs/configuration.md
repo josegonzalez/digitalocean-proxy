@@ -1,217 +1,517 @@
 # Configuration
 
-digitalocean-proxy reads one YAML file. Secrets are not in the file: each key names the environment variables that hold them.
+digitalocean-proxy reads one YAML config. The config lists the keys agents use, and for each key the DigitalOcean resources that key may create and how many.
+
+Every example on this page is a complete config. Each one needs two environment variables set before it loads: `DIGITALOCEAN_PROXY_KEY_AGENT_1` and `DO_TOKEN_AGENT_1`.
 
 ## Where the config comes from
 
-- `digitalocean-proxy server --config <path>` reads a file. The default path is `digitalocean-proxy.yml`.
-- When the `DIGITALOCEAN_PROXY_CONFIG` environment variable is set and not empty, its value is the YAML config and no file is read.
-- Setting `DIGITALOCEAN_PROXY_CONFIG` and passing `--config` explicitly is a startup error.
+digitalocean-proxy reads its config from a file, or from an environment variable when you can't put a file on the host.
 
-The server listens on the port in `PORT`, 5000 by default.
+The environment variable exists because some platforms only let you set environment variables. A Dokku app deployed with docket is one: docket does not upload files.
 
-## Example
+Read the config from a file:
+
+```shell
+digitalocean-proxy server --config /etc/digitalocean-proxy.yml
+```
+
+Read the config from an environment variable:
+
+```shell
+export DIGITALOCEAN_PROXY_CONFIG="$(cat digitalocean-proxy.yml)"
+digitalocean-proxy server
+```
+
+- `--config` defaults to `digitalocean-proxy.yml` in the working directory.
+- When `DIGITALOCEAN_PROXY_CONFIG` is set and not empty, its value is the YAML config and no file is read.
+- Setting `DIGITALOCEAN_PROXY_CONFIG` and passing `--config` at the same time is a startup error, so there is never a question of which one won.
+- digitalocean-proxy listens on the port in `PORT`, 5000 by default.
+
+## Top-level fields
+
+The top level holds the list of keys and three optional settings that apply to every key.
+
+You only need the optional settings for tests, for budgets, or when DigitalOcean is slow to report changes.
 
 ```yaml
-upstream: https://api.digitalocean.com    # optional
-volume_price_per_gb_usd: 0.10             # optional, default 0.10, only used by budgets
-pending_timeout: 1h                       # optional, default 1h
+upstream: https://api.digitalocean.com
+volume_price_per_gb_usd: 0.10
+pending_timeout: 1h
 keys:
   - name: agent-1
-    key_env: DIGITALOCEAN_PROXY_KEY_AGENT_1         # value the agent sends as its token
-    token_env: DO_TOKEN_AGENT_1           # real token for this key's DigitalOcean team
-    audit: false                          # optional, default false
-    budget_monthly_usd: 40                # optional
+    key_env: DIGITALOCEAN_PROXY_KEY_AGENT_1
+    token_env: DO_TOKEN_AGENT_1
+    firewalls: {max: 2}
+```
+
+| Field | Required | Default | Description |
+| --- | --- | --- | --- |
+| `keys` | yes | | The keys agents use. See [Keys](#keys). |
+| `upstream` | no | `https://api.digitalocean.com` | Where allowed requests are forwarded. Change it to point at a fake API in tests. |
+| `volume_price_per_gb_usd` | no | `0.10` | The monthly price of 1 GB of volume storage. Only budgets use it. Must be greater than 0. |
+| `pending_timeout` | no | `1h` | How long a change is remembered when DigitalOcean never reports it. See [Pending changes](#pending-changes). Must be a positive duration. |
+
+## Keys
+
+A key is what an agent sends as its DigitalOcean API token. Each key has its own policy and its own real DigitalOcean token, which the agent never sees.
+
+Secrets are not written in the config. Each key names the environment variables that hold them, so the config file can be shared and reviewed without leaking a token.
+
+Each key needs its own DigitalOcean team. digitalocean-proxy keeps no database: it counts what a key has by asking DigitalOcean what exists in the team. Anything else in the team counts against the key's limits.
+
+```yaml
+keys:
+  - name: agent-1
+    key_env: DIGITALOCEAN_PROXY_KEY_AGENT_1
+    token_env: DO_TOKEN_AGENT_1
+    audit: false
+    budget_monthly_usd: 40
+    firewalls: {max: 2}
+```
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `name` | yes | The name used in logs. Must be unique. |
+| `key_env` | yes | The environment variable holding the value the agent sends as its token. |
+| `token_env` | yes | The environment variable holding the real DigitalOcean token for this key's team. |
+| `audit` | no | When `true`, requests outside the policy are logged and forwarded. See [Audit mode](#audit-mode). Default `false`. |
+| `budget_monthly_usd` | no | A cap on the estimated monthly run rate. See [Budget](#budget). Must be greater than 0. |
+
+Startup fails when:
+
+- an environment variable named by a key is missing or empty
+- two keys share a name, a key value or a real token. Two keys on one token would share a team, and each would count the other's resources.
+
+## Deny by default
+
+A key can only touch the resource types its policy has a section for. A resource section that is absent is fully blocked, reads included.
+
+Without this rule, every resource type digitalocean-proxy does not know about would be a way around the limits. An agent with a key limited to two Droplets could still create an App Platform app.
+
+This config allows firewalls and nothing else:
+
+```yaml
+keys:
+  - name: agent-1
+    key_env: DIGITALOCEAN_PROXY_KEY_AGENT_1
+    token_env: DO_TOKEN_AGENT_1
+    firewalls: {max: 2}
+```
+
+- Account, size, region, image and action reads are always allowed, because the Terraform provider needs them for every resource.
+- `max: 0` on a section allows reads and deletes but no creates. Negative numbers are a startup error.
+- A missing required field, an empty list, an empty map or an unknown field is a startup error.
+- Entries under `droplets.sizes`, `volumes.classes`, `databases.sizes` and `kubernetes.node_sizes` need a `max` of at least 1. An entry without its own `regions`, `images` or `engines` uses the section's list. When neither sets one, it is a startup error.
+- See [What is blocked](#what-is-blocked) for the routes that are blocked even inside an allowed section.
+
+## Droplets
+
+The `droplets` section limits how many Droplets of each size a key can have, and which regions and images each size can use.
+
+Limits are per size because sizes differ so much in price. One overall count would let an agent spend its whole allowance on the largest size. A size that is not listed is not allowed at all.
+
+```yaml
+keys:
+  - name: agent-1
+    key_env: DIGITALOCEAN_PROXY_KEY_AGENT_1
+    token_env: DO_TOKEN_AGENT_1
     droplets:
-      max: 3                              # optional overall cap
-      regions: [nyc3]                     # optional default for the sizes below
-      images: [ubuntu-24-04-x64]          # optional default for the sizes below
-      backups: false                      # optional, default false
+      max: 3
+      regions: [nyc3]
+      images: [ubuntu-24-04-x64]
+      backups: false
       sizes:
         s-1vcpu-1gb: {max: 2}
-        s-1vcpu-2gb: {max: 1, regions: [nyc3], images: [ubuntu-24-04-x64]}
+        s-1vcpu-2gb: {max: 1, regions: [nyc3, sfo3], images: [ubuntu-24-04-x64]}
+```
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `sizes` | yes | The allowed sizes. Each entry needs `max`, the number of Droplets of that size that can exist. |
+| `sizes.<size>.regions` | no | The regions this size can be created in. Defaults to the section's `regions`. |
+| `sizes.<size>.images` | no | The images this size can be created from or rebuilt to. Defaults to the section's `images`. |
+| `regions` | no | The default region list for sizes that don't set their own. |
+| `images` | no | The default image list for sizes that don't set their own. |
+| `max` | no | A cap on all Droplets, including existing ones whose size is not listed. |
+| `backups` | no | When `true`, allows `backups`, `backup_policy` and the backup actions, for all sizes. Default `false`, because backups add cost. |
+
+- Droplets count whatever their power state. A powered-off Droplet is still billed.
+- A resize must target a listed size, and the Droplet's region must be in that size's `regions`.
+- A rebuild's image must be in the `images` of the Droplet's current size.
+- Image lists are checked on create and rebuild only. A resize does not check the Droplet's image, because DigitalOcean can move an image name to a new image, leaving an existing Droplet with no image name.
+- An image given as a number, such as a snapshot ID, is compared as text. It is rejected unless that number is in the list.
+- A resize holds a slot in both sizes for a while. See [Pending changes](#pending-changes).
+- Allowed actions: `power_on`, `power_off`, `shutdown`, `reboot`, `power_cycle`, `rename`, `enable_ipv6`, `enable_private_networking`, `disable_backups`, `resize`, `rebuild`, and `snapshot` when the key has a `snapshots` section. Every other action is refused.
+
+## Volumes
+
+The `volumes` section limits volumes by size class and by region.
+
+A plain count is not enough for volumes, because a volume can be any size. Size classes give you the same per-size counts Droplets have, and a region total caps the GB an agent can hold in one region.
+
+```yaml
+keys:
+  - name: agent-1
+    key_env: DIGITALOCEAN_PROXY_KEY_AGENT_1
+    token_env: DO_TOKEN_AGENT_1
     volumes:
-      max: 3                              # optional overall cap
-      regions: [nyc3]                     # optional default for the classes below
+      max: 3
+      regions: [nyc3]
       classes:
         - {max_size_gb: 50, max: 2}
         - {max_size_gb: 100, max: 1, regions: [nyc3]}
-      region_limits:                      # optional
+      region_limits:
         nyc3: {max_total_gb: 150}
+```
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `classes` | yes | The size classes. Each needs `max_size_gb` and `max`, the number of volumes that can exist in that class. No two classes can share a `max_size_gb`. |
+| `classes[].regions` | no | The regions this class can be created in. Defaults to the section's `regions`. |
+| `regions` | no | The default region list for classes that don't set their own. |
+| `max` | no | A cap on all volumes. |
+| `region_limits.<region>.max_total_gb` | no | A cap on the total size of volumes in that region. |
+
+- A volume counts in the class with the smallest `max_size_gb` that is at least its size. In the example, a 30 GB volume is in the 50 class and an 80 GB volume is in the 100 class.
+- A small volume does not spill into a larger class. With two 10 GB volumes, the 50 class is full and a third 10 GB volume is rejected, although the 100 class is empty.
+- A volume larger than every class can't be created. An existing one counts toward `max` and the region total only.
+- Volumes can't be created from a snapshot.
+- Allowed actions: `attach`, `detach` and `resize`.
+
+## Firewalls, VPCs, domains and reserved IPs
+
+These four sections limit networking resources by count, with region or name allowlists where DigitalOcean has them.
+
+Firewalls are limited by count only, because a firewall has no region in DigitalOcean.
+
+```yaml
+keys:
+  - name: agent-1
+    key_env: DIGITALOCEAN_PROXY_KEY_AGENT_1
+    token_env: DO_TOKEN_AGENT_1
     firewalls: {max: 2}
     vpcs: {max: 2, regions: [nyc3]}
     domains: {max: 1, names: [agents.example.com]}
     reserved_ips: {max: 1, regions: [nyc3]}
-    ssh_keys: {access: read}
-    tags: {access: write}
-    load_balancers: {max: 1, max_size_unit: 2, regions: [nyc3], types: [REGIONAL]}
-    projects: {max: 2}
-    snapshots: {max_droplet: 2, max_volume: 2}
-    databases:
-      max: 1                              # optional overall cluster cap
-      engines: [pg]                       # optional default for the sizes below
-      regions: [nyc3]                     # optional default for the sizes below
-      max_storage_mib: 61440              # optional
-      sizes:
-        db-s-1vcpu-1gb: {max: 2}          # nodes of that size, across clusters
-    kubernetes:
-      max: 1                              # clusters
-      regions: [nyc3]
-      ha: false                           # optional, default false
-      node_sizes:
-        s-2vcpu-4gb: {max: 3}             # nodes of that size, across pools and clusters
 ```
 
-## Keys
+| Field | Required | Description |
+| --- | --- | --- |
+| `firewalls.max` | yes | The number of firewalls that can exist. |
+| `vpcs.max` | yes | The number of VPCs that can exist. This includes the default VPC DigitalOcean creates in each region, so leave room for it. |
+| `vpcs.regions` | yes | The regions VPCs can be created in. |
+| `domains.max` | one of the two | The number of domains that can exist. |
+| `domains.names` | one of the two | The domains the key may create and use. When set, every request that names a domain, records included, must name a listed one. |
+| `reserved_ips.max` | yes | The number of reserved IPs that can exist. |
+| `reserved_ips.regions` | yes | The regions reserved IPs can be created in. |
 
-Each key maps an agent to its own DigitalOcean team.
+- `reserved_ips` also covers the old name for the same resource, floating IPs.
+- A reserved IP is created by region and then assigned. Creating one directly on a Droplet is rejected.
 
-- `name`: used in logs. Must be unique.
-- `key_env`: the environment variable holding the value the agent sends as its API token.
-- `token_env`: the environment variable holding the real DigitalOcean token for this key's team.
-- `audit`: see [Audit mode](#audit-mode).
-- `budget_monthly_usd`: see [Budget](#budget).
+## SSH keys and tags
 
-Two keys can't share a key value or a real token. Each key needs its own team, because limits are counted by asking DigitalOcean what the team has.
+The `ssh_keys` and `tags` sections have no counts. They set whether the key can read these resources or also change them.
 
-## General rules
+Read access to SSH keys is usually enough: an agent needs to name an existing key when it creates a Droplet, and does not need to add keys to the team.
 
-- A resource section that is absent is fully blocked, reads included.
-- Anything not listed in this document is blocked.
-- Fields marked optional in the example are optional. Every other field of a present section is required, except `domains`, which needs at least one of `max` and `names`.
-- A missing required field, an empty list, an empty map or an unknown field is a startup error.
-- `max: 0` on a section allows reads and deletes but no creates. Negative numbers are a startup error.
-- Per-size and per-class entries (`droplets.sizes`, `volumes.classes`, `databases.sizes`, `kubernetes.node_sizes`) need a `max` of at least 1. An entry without its own `regions`, `images` or `engines` uses the section's default list. If neither sets one, it is a startup error. A size that is not listed is not allowed.
-- `budget_monthly_usd` and `volume_price_per_gb_usd` must be greater than 0 when set. `pending_timeout` must be a positive duration.
-- Startup also fails when an environment variable named by a key is missing or empty.
+```yaml
+keys:
+  - name: agent-1
+    key_env: DIGITALOCEAN_PROXY_KEY_AGENT_1
+    token_env: DO_TOKEN_AGENT_1
+    ssh_keys: {access: read}
+    tags: {access: write}
+```
 
-## Sections
+- `access: read` allows reads.
+- `access: write` also allows create, update and delete.
+- Tags named inside another resource's body, such as a Droplet's `tags`, are passed through whatever the `tags` section says. The Terraform provider needs `tags` write access to change the tags of an existing resource.
 
-### droplets
+## Load balancers
 
-- A create must name a listed size, and a region and image from that size's lists.
-- `sizes.<size>.max` caps how many Droplets of that size exist. `max` caps all Droplets, including ones whose size is not listed. Droplets count whatever their power state.
-- A resize must target a listed size, and the Droplet's region must be in that size's `regions`.
-- A rebuild's image must be in the `images` of the Droplet's current size.
-- Image lists are checked on create and rebuild only. A resize does not check the Droplet's image, because DigitalOcean can move an image name to a new image, leaving an existing Droplet with no image name.
-- An image given as a number, such as a snapshot ID, is compared as text and is rejected unless listed.
-- `backups: true` allows `backups`, `backup_policy` and the backup actions. It applies to all sizes.
-- Allowed actions: `power_on`, `power_off`, `shutdown`, `reboot`, `power_cycle`, `rename`, `enable_ipv6`, `enable_private_networking`, `disable_backups`, `resize`, `rebuild`, and `snapshot` when the key has a `snapshots` section.
+The `load_balancers` section limits load balancers by count, size, region and type.
 
-### volumes
+Size matters because a load balancer is billed per size unit.
 
-- A volume counts in the class with the smallest `max_size_gb` that is at least its size. A small volume does not spill into a larger class when its own class is full.
-- `classes[].max` caps the volumes in that class. `max` caps all volumes.
-- `region_limits.<region>.max_total_gb` caps the total size of volumes in that region.
-- Existing volumes larger than every class count toward `max` and region totals only.
-- Volumes can't be created from a snapshot.
-- Allowed actions: `attach`, `detach`, `resize`.
+```yaml
+keys:
+  - name: agent-1
+    key_env: DIGITALOCEAN_PROXY_KEY_AGENT_1
+    token_env: DO_TOKEN_AGENT_1
+    load_balancers: {max: 1, max_size_unit: 2, regions: [nyc3], types: [REGIONAL]}
+```
 
-### firewalls, vpcs, domains, reserved_ips
+| Field | Required | Description |
+| --- | --- | --- |
+| `max` | yes | The number of load balancers that can exist. |
+| `max_size_unit` | yes | The largest size allowed, in size units. |
+| `regions` | yes | The regions load balancers can be created in. |
+| `types` | yes | The allowed types: `REGIONAL`, `REGIONAL_NETWORK` or `GLOBAL`. |
 
-- `firewalls.max` caps firewalls. Firewalls have no region in DigitalOcean.
-- `vpcs.max` includes the default VPC DigitalOcean creates per region. `vpcs.regions` is the region allowlist.
-- `domains.max` caps domains. `domains.names`, when set, is the allowlist for creating domains and for every path that names a domain, records included.
-- `reserved_ips.max` and `reserved_ips.regions` apply to reserved IPs, also under their old name, floating IPs. A reserved IP is created by region, not by Droplet.
+- The old size names count as `lb-small` 1, `lb-medium` 3 and `lb-large` 6. A request with no size counts as 1.
+- A request with no `type` is `REGIONAL`. Only a `GLOBAL` load balancer can leave out the region.
+- The section also allows reading certificates, because the Terraform provider looks them up while building a load balancer.
 
-### ssh_keys, tags
+## Projects
 
-`access: read` allows reads. `access: write` also allows create, update and delete. Tags named inside another resource's body are passed through whatever the `tags` section says.
+The `projects` section limits how many projects a key can have.
 
-### load_balancers
+```yaml
+keys:
+  - name: agent-1
+    key_env: DIGITALOCEAN_PROXY_KEY_AGENT_1
+    token_env: DO_TOKEN_AGENT_1
+    projects: {max: 2}
+```
 
-- `max` caps load balancers. `regions` and `types` are allowlists. `types` values are `REGIONAL`, `REGIONAL_NETWORK` and `GLOBAL`.
-- `max_size_unit` caps the size. The old size names count as `lb-small` 1, `lb-medium` 3 and `lb-large` 6.
-- The section also allows reading certificates.
+- `max` includes the team's default project, so `max: 2` allows one project of the agent's own.
 
-### projects
+## Snapshots
 
-`max` caps projects and includes the team's default project.
+The `snapshots` section limits Droplet snapshots and volume snapshots separately.
 
-### snapshots
+Snapshots are billed for as long as they exist, and nothing else in the policy counts them.
 
-`max_droplet` and `max_volume` cap Droplet and volume snapshots. A snapshot can't be used as a Droplet image unless its ID is in a size's `images`.
+```yaml
+keys:
+  - name: agent-1
+    key_env: DIGITALOCEAN_PROXY_KEY_AGENT_1
+    token_env: DO_TOKEN_AGENT_1
+    snapshots: {max_droplet: 2, max_volume: 2}
+```
 
-### databases
+| Field | Required | Description |
+| --- | --- | --- |
+| `max_droplet` | yes | The number of Droplet snapshots that can exist. |
+| `max_volume` | yes | The number of volume snapshots that can exist. |
 
-- `sizes.<size>.max` caps the nodes of that size across clusters. `max` caps clusters.
-- A create must name a listed size, and an engine and region from that size's lists.
-- A resize must name `size` and `num_nodes`. A migrate must target a region in the lists of the cluster's size.
-- `storage_size_mib` is only allowed when `max_storage_mib` is set, and up to that value. Storage autoscaling must be off.
+- Taking a Droplet snapshot is a Droplet action, so the key also needs a `droplets` section.
+- A snapshot can't be used as a Droplet image unless its ID is in a size's `images`, and can't be used to create a volume.
+- A new Droplet snapshot takes a while to appear in DigitalOcean's listing. See [Pending changes](#pending-changes) for how it is counted in the meantime.
+
+## Databases
+
+The `databases` section limits managed database clusters by node size, engine, region and storage.
+
+The limit is on nodes, not clusters, because a cluster is billed per node. A three-node cluster costs three times a one-node cluster of the same size.
+
+```yaml
+keys:
+  - name: agent-1
+    key_env: DIGITALOCEAN_PROXY_KEY_AGENT_1
+    token_env: DO_TOKEN_AGENT_1
+    databases:
+      max: 1
+      engines: [pg]
+      regions: [nyc3]
+      max_storage_mib: 61440
+      sizes:
+        db-s-1vcpu-1gb: {max: 2}
+```
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `sizes` | yes | The allowed node sizes. Each entry needs `max`, the number of nodes of that size that can exist across all clusters. |
+| `sizes.<size>.engines` | no | The engines this size can run. Defaults to the section's `engines`. |
+| `sizes.<size>.regions` | no | The regions this size can run in. Defaults to the section's `regions`. |
+| `engines` | no | The default engine list for sizes that don't set their own. |
+| `regions` | no | The default region list for sizes that don't set their own. |
+| `max` | no | A cap on the number of clusters. |
+| `max_storage_mib` | no | The largest `storage_size_mib` a request can ask for. When it is not set, a request that names `storage_size_mib` is rejected. |
+
+- A resize must name both `size` and `num_nodes`.
+- A migrate must target a region in the lists of the cluster's size.
+- Storage autoscaling must be off, because it grows storage without a request digitalocean-proxy could check.
 - Databases can't be created from a backup.
-- Database, user, pool and topic names in paths must match `[A-Za-z0-9._-]+`.
+- Database, user, pool and topic names must match `[A-Za-z0-9._-]+`.
 
-### kubernetes
+## Kubernetes
 
-- `max` caps clusters. `regions` is the region allowlist.
-- `node_sizes.<size>.max` caps the nodes of that size across pools and clusters. An autoscaling pool counts as the largest of its `max_nodes`, `min_nodes` and `count`.
-- Unless `ha: true`, a cluster create must say `ha: false`. DigitalOcean turns it on by default for newer versions when it is left out.
-- Worker nodes are Droplets. With a `kubernetes` section they are left out of the Droplet counts and budget, and Droplet actions and deletes on them are refused.
+The `kubernetes` section limits clusters by count and region, and worker nodes by size.
+
+Worker nodes are Droplets, and they are what a cluster is billed for. An autoscaling pool is counted at its largest possible size, because the cluster can grow to that size without sending a request.
+
+```yaml
+keys:
+  - name: agent-1
+    key_env: DIGITALOCEAN_PROXY_KEY_AGENT_1
+    token_env: DO_TOKEN_AGENT_1
+    kubernetes:
+      max: 1
+      regions: [nyc3]
+      ha: false
+      node_sizes:
+        s-2vcpu-4gb: {max: 3}
+```
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `max` | yes | The number of clusters that can exist. |
+| `regions` | yes | The regions clusters can be created in. |
+| `node_sizes` | yes | The allowed node sizes. Each entry needs `max`, the number of nodes of that size that can exist across all pools and clusters. |
+| `ha` | no | When `true`, allows a high-availability control plane. Default `false`. |
+
+- An autoscaling pool counts as the largest of its `max_nodes`, `min_nodes` and `count`.
+- Unless `ha: true`, a cluster create must say `ha: false`. Leaving it out is rejected, because DigitalOcean turns it on by default for newer versions.
+- With a `kubernetes` section, worker Droplets are left out of the Droplet counts and budget, and Droplet actions and deletes on them are refused. Without one, they count as ordinary Droplets.
+
+> A running cluster creates load balancers and volumes on its own, for Services and persistent volumes. Those requests do not go through digitalocean-proxy, so they show up in its counts but can't be refused. Surge upgrades add temporary nodes the same way. Use DigitalOcean's team resource limits as the cap for these.
 
 ## Pending changes
 
-Some changes are asynchronous, so DigitalOcean can keep listing the old value for a while. The proxy remembers the changes it forwarded: Droplet resizes, volume resizes, database resizes and migrations, and node pool updates.
+digitalocean-proxy remembers the resizes it forwarded until DigitalOcean reports them.
 
-- Until DigitalOcean lists the new value, the resource counts at both its listed and its requested value. A Droplet being resized holds a slot in both sizes, and a volume being resized holds a slot in both classes.
+A resize is asynchronous: DigitalOcean accepts it, then keeps listing the old value for a while. Counting from the listing alone would let two resizes into the last free slot both pass, and would free the old slot before a resize that later fails.
+
+With this config, resizing the one `s-1vcpu-1gb` Droplet to `s-1vcpu-2gb` uses a slot in both sizes until DigitalOcean lists the new size. Until then, a create of either size is rejected:
+
+```yaml
+pending_timeout: 1h
+keys:
+  - name: agent-1
+    key_env: DIGITALOCEAN_PROXY_KEY_AGENT_1
+    token_env: DO_TOKEN_AGENT_1
+    droplets:
+      regions: [nyc3]
+      images: [ubuntu-24-04-x64]
+      sizes:
+        s-1vcpu-1gb: {max: 1}
+        s-1vcpu-2gb: {max: 1}
+```
+
+The changes that are remembered: Droplet resizes, volume resizes, database resizes and migrations, and Kubernetes node pool updates.
+
+- Until DigitalOcean lists the new value, the resource counts at both its listed and its requested value. A volume being resized holds a slot in both classes and counts at the larger size. A database being migrated is treated as being in both regions.
 - A change is remembered unless DigitalOcean answers it with a 4xx status. A server error, a timeout or a dropped connection counts as "may have happened".
 - A requested value is forgotten when the listing reports it, when the resource is no longer listed, or `pending_timeout` after it was recorded.
 
-Consequences of the timeout:
+The timeout has consequences:
 
 - A change DigitalOcean accepts and then fails keeps holding its extra slot until the timeout.
-- So does a requested value that a later change replaced before DigitalOcean listed it. A Droplet resized from `a` to `b` and straight back holds a `b` slot. A pool scaled 2 to 5 to 1 counts as 5.
+- So does a requested value that a later change replaced before DigitalOcean listed it. A Droplet resized from one size to another and straight back holds a slot in the second size. A node pool scaled from 2 to 5 to 1 counts as 5.
 - A change still running after the timeout is no longer counted twice.
 
-Per-size limits therefore need headroom for resizes.
+Give per-size limits headroom for resizes.
 
-Droplet snapshots are also asynchronous. The proxy keeps a floor: each forwarded snapshot action raises it, an accepted delete of a Droplet snapshot lowers it, and it expires after `pending_timeout`. The snapshot count used for the limit is the larger of the listed count and the floor.
+Droplet snapshots are also asynchronous, and are counted with a floor. Each forwarded snapshot action raises the floor, an accepted delete of a Droplet snapshot lowers it, and it expires after `pending_timeout`. The count used for `max_droplet` is the larger of the listed count and the floor.
 
 Pending changes and the snapshot floor are kept in memory and are lost on restart.
 
 ## Budget
 
-`budget_monthly_usd` caps an estimate of the team's monthly run rate:
+`budget_monthly_usd` caps an estimate of what the key's team costs per month.
 
-- Droplets at their size's monthly price
-- Kubernetes nodes at their size's monthly price
-- volumes at `volume_price_per_gb_usd` per GB
+Counts cap how many resources exist. A budget caps the mix: with a budget, an agent can have several small Droplets or one large one, without you writing a limit for every combination.
 
-A change is rejected only when it adds cost and the result would be over the budget. A downsize is never rejected by the budget. Prices come from DigitalOcean's size list and are cached for an hour. A size that is not in that list is rejected.
+```yaml
+volume_price_per_gb_usd: 0.10
+keys:
+  - name: agent-1
+    key_env: DIGITALOCEAN_PROXY_KEY_AGENT_1
+    token_env: DO_TOKEN_AGENT_1
+    budget_monthly_usd: 40
+    droplets:
+      regions: [nyc3]
+      images: [ubuntu-24-04-x64]
+      sizes:
+        s-1vcpu-1gb: {max: 10}
+        s-1vcpu-2gb: {max: 10}
+    volumes:
+      regions: [nyc3]
+      classes:
+        - {max_size_gb: 200, max: 10}
+```
 
-This is an estimate of run rate, not the bill. It does not cover load balancers, databases, snapshots, backups, reserved IPs, the Kubernetes control plane or bandwidth.
+The run rate is the sum of:
+
+- each Droplet at its size's monthly price
+- each Kubernetes node at its size's monthly price
+- total volume GB times `volume_price_per_gb_usd`
+
+Rules:
+
+- A change is rejected only when it adds cost and the result would be over the budget. A downsize is never rejected by the budget, so a team that is already over can still shrink.
+- Prices come from DigitalOcean's size list and are cached for an hour. A size that is not in that list is rejected.
+
+> This is an estimate of run rate, not the bill. It does not cover load balancers, databases, snapshots, backups, reserved IPs, the Kubernetes control plane or bandwidth.
 
 ## Audit mode
 
-A key with `audit: true` logs what it would have rejected as `would_reject` and forwards the request anyway. Use it to try a policy against a real Terraform run before enforcing it. The proxy logs a warning at startup for each key in audit mode.
+A key with `audit: true` logs what it would have rejected and forwards the request anyway.
 
+Use it to try a policy against a real Terraform run before enforcing it. A policy that is too tight otherwise fails the run partway through, and you find the problems one at a time.
+
+```yaml
+keys:
+  - name: agent-1
+    key_env: DIGITALOCEAN_PROXY_KEY_AGENT_1
+    token_env: DO_TOKEN_AGENT_1
+    audit: true
+    droplets:
+      regions: [nyc3]
+      images: [ubuntu-24-04-x64]
+      sizes:
+        s-1vcpu-1gb: {max: 2}
+```
+
+- Would-be rejections are logged with the decision `would_reject`. See [Requests and responses](#requests-and-responses) for the log line.
 - An unknown key, a malformed path and an oversized body are still refused.
 - Pending changes and the snapshot floor are tracked as in normal mode.
+- digitalocean-proxy logs a warning at startup for each key in audit mode, because such a key has no limits.
 
 ## Requests and responses
 
-- The agent's key goes in `Authorization: Bearer <key>`. An unknown key gets 401.
-- A request outside the policy gets 403 when the action is not allowed and 422 when a value is outside the policy. The body is in DigitalOcean's error format, `{"id": "...", "message": "digitalocean-proxy: <reason>"}`.
-- A path that is not in plain form (percent-encoding, `//`, `.` or `..` segments, a trailing slash) gets 403.
-- A body over 1 MB gets 413.
-- When a lookup the proxy needs fails, the request gets 502 and nothing is forwarded.
-- When DigitalOcean can't be reached the request gets 502, and 504 when it does not answer within 60 seconds.
-- Bodies the proxy checks must be `application/json`. Unknown fields are rejected.
+An agent sends its key the way it would send a DigitalOcean token, in `Authorization: Bearer <key>`. A request outside the policy is answered in DigitalOcean's own error format, so Terraform shows the reason.
+
+Rejections are never 429 or 5xx, because the Terraform provider retries those and the run would hang instead of failing.
+
+```shell
+curl -H "Authorization: Bearer $DIGITALOCEAN_PROXY_KEY_AGENT_1" http://localhost:5000/v2/apps
+```
+
+Example output:
+
+```json
+{"id":"forbidden","message":"digitalocean-proxy: GET /v2/apps is not allowed"}
+```
+
+| Status | `id` | When |
+| --- | --- | --- |
+| 401 | `unauthorized` | The key is unknown. |
+| 403 | `forbidden` | The action is not allowed, or the path is not in plain form: percent-encoding, `//`, a `.` or `..` segment, or a trailing slash. |
+| 413 | `request_too_large` | The body is over 1 MB. |
+| 422 | `unprocessable_entity` | A value is outside the policy, a limit is reached, or the body has an unknown field. |
+| 502 | `lookup_failed` | A count or listing digitalocean-proxy needed from DigitalOcean failed. Nothing was forwarded. |
+| 502 | `upstream_error` | DigitalOcean could not be reached. |
+| 504 | `upstream_timeout` | DigitalOcean did not answer within 60 seconds. |
+
+- Bodies that digitalocean-proxy checks must be `application/json`. Unknown fields are rejected, because a field it does not know could change what the request does.
 - `GET /healthz` needs no key and returns 200.
 
-Each request writes one decision line to the log with the key name, method, path, decision (`allow`, `reject` or `would_reject`), reason and upstream status. Keys and tokens are never logged.
+Each request writes one decision line to the log.
 
-## Blocked in this version
+Example output:
+
+```json
+{"level":"info","key":"agent-1","method":"GET","path":"/v2/apps","decision":"reject","reason":"GET /v2/apps is not allowed","upstream_status":0,"message":"decision"}
+```
+
+- `decision` is `allow`, `reject` or `would_reject`.
+- `upstream_status` is DigitalOcean's status, or 0 when nothing was forwarded.
+- The real line also carries the host, a timestamp and the caller.
+- Keys and tokens are never logged.
+
+## What is blocked
+
+Some routes are blocked even when their section is present, because digitalocean-proxy can't hold a limit on them or the Terraform provider does not use them.
 
 - Bulk Droplet deletes and actions by tag, Droplet autoscale pools and Droplet backup listings
 - Database read replicas, log sinks, schema registry, online migration and vector databases
 - The Kubernetes registry integration, node recycle, single node delete and selective destroy
-- Load balancer `/droplets` and `/forwarding_rules` sub-routes
-- Certificates other than reads, container registry, App Platform, CDN and everything else not listed here
-- Spaces, which uses a separate S3 endpoint and does not go through the proxy
-
-## What a Kubernetes cluster creates outside the proxy
-
-A running cluster creates load balancers and volumes on its own, for Services and persistent volumes, without going through the proxy. They show up in the proxy's counts but can't be refused. Surge upgrades add temporary nodes. Use DigitalOcean's team resource limits as the cap for these.
+- The load balancer `/droplets` and `/forwarding_rules` sub-routes
+- Certificates other than reads, the container registry, App Platform, CDN and everything else not on this page
+- Spaces, which uses a separate S3 endpoint and does not go through digitalocean-proxy
 
 ## Worked example
 
@@ -239,3 +539,13 @@ keys:
     ssh_keys: {access: read}
     tags: {access: write}
 ```
+
+- The Droplet limits match the setup exactly, so a resize has no free slot to move into. Raise a size's `max` by one if the agent needs to resize.
+- `ssh_keys` is read-only: the agent names an existing key and can't add one.
+- `tags` is `write` so Terraform can create the shared tag and apply it.
+
+## See also
+
+- [Terraform](terraform.md) - pointing the DigitalOcean provider at digitalocean-proxy, and which resources each section supports
+- [Deployment](deployment.md) - where to run digitalocean-proxy and what else to cap
+- [Dokku](dokku.md#the-vars-file) - passing this config to a Dokku app through `DIGITALOCEAN_PROXY_CONFIG`
