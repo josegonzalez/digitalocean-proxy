@@ -1,0 +1,11 @@
+{
+  "healthchecks": {
+    "web": [
+      {
+        "type": "startup",
+        "name": "healthz",
+        "path": "/healthz"
+      }
+    ]
+  }
+}

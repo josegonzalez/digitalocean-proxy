@@ -1,0 +1,83 @@
+---
+# A docket recipe that deploys digitalocean-proxy to a Dokku server. See docs/dokku.md.
+#
+# It is written for a config with one key named agent-1. Each further key
+# needs two more inputs and two more lines under dokku_config, named after
+# that key's key_env and token_env.
+- name: digitalocean-proxy
+  inputs:
+    - name: app
+      default: digitalocean-proxy
+      description: "Dokku app name"
+    - name: domain
+      required: true
+      description: "Domain the proxy is served on"
+    - name: letsencrypt_email
+      required: true
+      description: "Email address for the Let's Encrypt account"
+    - name: repo
+      default: "https://github.com/josegonzalez/digitalocean-proxy.git"
+      description: "Git repository to deploy"
+    - name: git_ref
+      default: main
+      description: "Branch to deploy"
+    - name: config
+      required: true
+      description: "Contents of the digitalocean-proxy YAML config"
+    - name: proxy_key_agent_1
+      required: true
+      sensitive: true
+      description: "Key the agent sends as its token"
+    - name: do_token_agent_1
+      required: true
+      sensitive: true
+      description: "Real DigitalOcean token for the agent's team"
+  tasks:
+    - name: install the letsencrypt plugin
+      dokku_plugin:
+        name: letsencrypt
+        url: https://github.com/dokku/dokku-letsencrypt.git
+    - name: create the app
+      dokku_app:
+        app: "{{ .app | dq }}"
+        state: present
+    - name: build with the Dockerfile
+      dokku_builder_property:
+        app: "{{ .app | dq }}"
+        property: selected
+        value: dockerfile
+    - name: set the config and the secrets
+      dokku_config:
+        app: "{{ .app | dq }}"
+        config:
+          DIGITALOCEAN_PROXY_CONFIG: "{{ .config | dq }}"
+          DIGITALOCEAN_PROXY_KEY_AGENT_1: "{{ .proxy_key_agent_1 | dq }}"
+          DO_TOKEN_AGENT_1: "{{ .do_token_agent_1 | dq }}"
+    - name: set the domain
+      dokku_domains:
+        app: "{{ .app | dq }}"
+        domains: ["{{ .domain | dq }}"]
+        state: set
+    - name: map port 80 to the proxy
+      dokku_ports:
+        app: "{{ .app | dq }}"
+        port_mappings:
+          - scheme: http
+            host: 80
+            container: 5000
+        state: present
+    - name: set the letsencrypt email
+      dokku_letsencrypt_property:
+        app: "{{ .app | dq }}"
+        property: email
+        value: "{{ .letsencrypt_email | dq }}"
+    - name: deploy from git
+      dokku_git_sync:
+        app: "{{ .app | dq }}"
+        remote: "{{ .repo | dq }}"
+        git_ref: "{{ .git_ref | dq }}"
+        build: true
+    - name: enable TLS
+      dokku_letsencrypt:
+        app: "{{ .app | dq }}"
+        state: present

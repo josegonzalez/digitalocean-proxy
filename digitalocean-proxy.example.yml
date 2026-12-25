@@ -1,0 +1,48 @@
+---
+# upstream: https://api.digitalocean.com  # optional
+# volume_price_per_gb_usd: 0.10           # optional, only used by budgets
+# pending_timeout: 1h                     # optional
+keys:
+  - name: agent-1
+    key_env: DIGITALOCEAN_PROXY_KEY_AGENT_1         # value the agent sends as its token
+    token_env: DO_TOKEN_AGENT_1           # real token for this key's team
+    audit: false
+    budget_monthly_usd: 40
+    droplets:
+      max: 3
+      regions: [nyc3]
+      images: [ubuntu-24-04-x64]
+      backups: false
+      sizes:
+        s-1vcpu-1gb: {max: 2}
+        s-1vcpu-2gb: {max: 1, regions: [nyc3], images: [ubuntu-24-04-x64]}
+    volumes:
+      max: 3
+      regions: [nyc3]
+      classes:
+        - {max_size_gb: 50, max: 2}
+        - {max_size_gb: 100, max: 1, regions: [nyc3]}
+      region_limits:
+        nyc3: {max_total_gb: 150}
+    firewalls: {max: 2}
+    vpcs: {max: 2, regions: [nyc3]}
+    domains: {max: 1, names: [agents.example.com]}
+    reserved_ips: {max: 1, regions: [nyc3]}
+    ssh_keys: {access: read}
+    tags: {access: write}
+    load_balancers: {max: 1, max_size_unit: 2, regions: [nyc3], types: [REGIONAL]}
+    projects: {max: 2}
+    snapshots: {max_droplet: 2, max_volume: 2}
+    databases:
+      max: 1
+      engines: [pg]
+      regions: [nyc3]
+      max_storage_mib: 61440
+      sizes:
+        db-s-1vcpu-1gb: {max: 2}
+    kubernetes:
+      max: 1
+      regions: [nyc3]
+      ha: false
+      node_sizes:
+        s-2vcpu-4gb: {max: 3}
