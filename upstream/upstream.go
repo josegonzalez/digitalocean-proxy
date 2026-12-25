@@ -62,6 +62,12 @@ func (c *Client) get(ctx context.Context, token, path string, query url.Values) 
 	return out, nil
 }
 
+// Get returns the top-level fields of the JSON object at path. It is for
+// endpoints that are not a pageable collection.
+func (c *Client) Get(ctx context.Context, token, path string, query url.Values) (map[string]json.RawMessage, error) {
+	return c.get(ctx, token, path, query)
+}
+
 // Total returns meta.total for a collection. pathQuery may carry a query.
 func (c *Client) Total(ctx context.Context, token, pathQuery string) (int, error) {
 	u, err := url.Parse(pathQuery)

@@ -8,7 +8,7 @@ These docs assume you are comfortable with Terraform, DigitalOcean and the comma
 
 Read [Configuration](configuration.md) first. The other pages refer back to it.
 
-- [Configuration](configuration.md) - every config field, the limits, pending changes, budget, audit mode, validating a config and the JSON schema
+- [Configuration](configuration.md) - every config field, the limits, pending changes, budget, audit mode, generating a config, token scopes, validating a config and the JSON schema
 - [Terraform](terraform.md) - provider setup, supported resources and unsupported arguments
 - [Deployment](deployment.md) - where to run digitalocean-proxy and what else to cap
 - [Dokku](dokku.md) - deploying to a Dokku server with docket

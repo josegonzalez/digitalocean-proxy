@@ -20,15 +20,17 @@ func init() {
 		"/v2/databases/{uuid}/sql_mode", "/v2/databases/{uuid}/autoscale", "/v2/databases/{uuid}/firewall",
 		"/v2/databases/{uuid}/config",
 	} {
-		add("GET", p, "databases")
+		add("GET", p, "databases", scopes("database:read"))
 	}
-	add("DELETE", "/v2/databases/{uuid}", "databases")
+	add("DELETE", "/v2/databases/{uuid}", "databases", scopes("database:delete"))
 	add("POST", "/v2/databases", "databases",
+		scopesUnlessCapped(func(k *config.Key) bool { return isZero(k.Databases.Max) }, "database:create"),
 		fields("name", "engine", "version", "size", "region", "num_nodes", "private_network_uuid", "tags",
 			"backup_restore", "project_id", "storage_size_mib", "storage_autoscale", "rules", "do_settings"),
 		static(databaseCreateStatic), needs(databaseNeeds), dynamic(databaseCreateDynamic),
 	)
 	add("PUT", "/v2/databases/{uuid}/resize", "databases",
+		scopes("database:update"),
 		fields("size", "num_nodes", "storage_size_mib"),
 		static(databaseResizeStatic), needs(databaseNeeds), dynamic(databaseResizeDynamic),
 		effect(func(r *Request, _ *State) *Effect {
@@ -36,6 +38,7 @@ func init() {
 		}),
 	)
 	add("PUT", "/v2/databases/{uuid}/migrate", "databases",
+		scopes("database:update"),
 		fields("region", "private_network_uuid"),
 		static(func(r *Request) *Rejection {
 			_, rej := r.str("region")
@@ -46,7 +49,7 @@ func init() {
 			return &Effect{Kind: EffectDatabaseRegion, ID: r.Params[0], Value: r.s("region")}
 		}),
 	)
-	add("PUT", "/v2/databases/{uuid}/autoscale", "databases", fields("storage"), static(func(r *Request) *Rejection {
+	add("PUT", "/v2/databases/{uuid}/autoscale", "databases", scopes("database:update"), fields("storage"), static(func(r *Request) *Rejection {
 		if !r.has("storage") {
 			return invalid("storage is required")
 		}
@@ -54,14 +57,16 @@ func init() {
 	}))
 
 	for _, sub := range []string{"maintenance", "eviction_policy", "sql_mode", "upgrade", "firewall"} {
-		add("PUT", "/v2/databases/{uuid}/"+sub, "databases")
+		add("PUT", "/v2/databases/{uuid}/"+sub, "databases", scopes("database:update"))
 	}
-	add("PATCH", "/v2/databases/{uuid}/config", "databases")
+	add("PATCH", "/v2/databases/{uuid}/config", "databases", scopes("database:update"))
 	for _, sub := range []string{"dbs", "users", "pools", "topics"} {
-		addAll([]string{"GET", "POST"}, "/v2/databases/{uuid}/"+sub, "databases")
-		addAll([]string{"GET", "PUT", "DELETE"}, "/v2/databases/{uuid}/"+sub+"/{name}", "databases")
+		addAll([]string{"GET", "POST"}, "/v2/databases/{uuid}/"+sub, "databases",
+			perMethod("GET", "database:read", "POST", "database:create"))
+		addAll([]string{"GET", "PUT", "DELETE"}, "/v2/databases/{uuid}/"+sub+"/{name}", "databases",
+			perMethod("GET", "database:read", "PUT", "database:update", "DELETE", "database:delete"))
 	}
-	add("POST", "/v2/databases/{uuid}/users/{name}/reset_auth", "databases")
+	add("POST", "/v2/databases/{uuid}/users/{name}/reset_auth", "databases", scopes("database:update"))
 }
 
 func databaseNeeds(*Request) Needs { return Needs{Databases: true} }

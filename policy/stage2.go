@@ -14,30 +14,39 @@ var loadBalancerSizes = map[string]int{"lb-small": 1, "lb-medium": 3, "lb-large"
 
 func init() {
 	// Load balancers, and the certificate reads the provider makes for them.
-	add("GET", "/v2/load_balancers", "load_balancers")
-	add("GET", "/v2/load_balancers/{uuid}", "load_balancers")
-	add("DELETE", "/v2/load_balancers/{uuid}", "load_balancers")
-	add("GET", "/v2/certificates", "load_balancers")
-	add("GET", "/v2/certificates/{uuid}", "load_balancers")
+	add("GET", "/v2/load_balancers", "load_balancers", scopes("load_balancer:read"))
+	add("GET", "/v2/load_balancers/{uuid}", "load_balancers", scopes("load_balancer:read"))
+	add("DELETE", "/v2/load_balancers/{uuid}", "load_balancers", scopes("load_balancer:delete"))
+	add("GET", "/v2/certificates", "load_balancers", scopes("certificate:read"))
+	add("GET", "/v2/certificates/{uuid}", "load_balancers", scopes("certificate:read"))
 	add("POST", "/v2/load_balancers", "load_balancers", join(
-		[]option{fields(loadBalancerFields...), static(loadBalancerStatic)},
+		[]option{
+			scopesUnlessCapped(func(k *config.Key) bool { return isZero(k.LoadBalancers.Max) }, "load_balancer:create"),
+			fields(loadBalancerFields...), static(loadBalancerStatic),
+		},
 		countLimit(CountLoadBalancers, func(k *config.Key) *int { return k.LoadBalancers.Max }),
 	)...)
-	add("PUT", "/v2/load_balancers/{uuid}", "load_balancers", fields(loadBalancerFields...), static(loadBalancerStatic))
+	add("PUT", "/v2/load_balancers/{uuid}", "load_balancers", scopes("load_balancer:update"),
+		fields(loadBalancerFields...), static(loadBalancerStatic))
 
 	// Projects.
 	for _, p := range []string{"/v2/projects", "/v2/projects/default", "/v2/projects/{uuid}", "/v2/projects/{uuid}/resources"} {
-		add("GET", p, "projects")
+		add("GET", p, "projects", scopes("project:read"))
 	}
-	add("POST", "/v2/projects", "projects", countLimit(CountProjects, func(k *config.Key) *int { return k.Projects.Max })...)
-	addAll([]string{"PATCH", "PUT", "DELETE"}, "/v2/projects/{uuid}", "projects")
-	add("POST", "/v2/projects/{uuid}/resources", "projects")
+	add("POST", "/v2/projects", "projects", join(
+		[]option{scopesUnlessCapped(func(k *config.Key) bool { return isZero(k.Projects.Max) }, "project:create")},
+		countLimit(CountProjects, func(k *config.Key) *int { return k.Projects.Max }),
+	)...)
+	addAll([]string{"PATCH", "PUT", "DELETE"}, "/v2/projects/{uuid}", "projects",
+		perMethod("PATCH", "project:update", "PUT", "project:update", "DELETE", "project:delete"))
+	add("POST", "/v2/projects/{uuid}/resources", "projects", scopes("project:assign_resource"))
 
 	// Snapshots. The Droplet snapshot action is with the Droplet actions.
-	for _, p := range []string{"/v2/snapshots", "/v2/snapshots/{snapshot}", "/v2/droplets/{int}/snapshots", "/v2/volumes/{uuid}/snapshots"} {
-		add("GET", p, "snapshots")
-	}
-	add("DELETE", "/v2/snapshots/{snapshot}", "snapshots", effect(func(r *Request, _ *State) *Effect {
+	add("GET", "/v2/snapshots", "snapshots", scopes("snapshot:read"))
+	add("GET", "/v2/snapshots/{snapshot}", "snapshots", scopes("snapshot:read", "block_storage_snapshot:read"))
+	add("GET", "/v2/droplets/{int}/snapshots", "snapshots", scopes("droplet:read"))
+	add("GET", "/v2/volumes/{uuid}/snapshots", "snapshots", scopes("block_storage_snapshot:read"))
+	add("DELETE", "/v2/snapshots/{snapshot}", "snapshots", scopes("image:delete", "snapshot:delete"), effect(func(r *Request, _ *State) *Effect {
 		// Only a Droplet snapshot, which has a numeric ID, lowers the floor.
 		if !integerRe.MatchString(r.Params[0]) {
 			return nil
@@ -45,7 +54,10 @@ func init() {
 		return &Effect{Kind: EffectSnapshotDown}
 	}))
 	add("POST", "/v2/volumes/{uuid}/snapshots", "snapshots", join(
-		[]option{fields("volume_id", "name", "description", "tags")},
+		[]option{
+			scopesUnlessCapped(func(k *config.Key) bool { return isZero(k.Snapshots.MaxVolume) }, "block_storage_snapshot:create"),
+			fields("volume_id", "name", "description", "tags"),
+		},
 		countLimit(CountVolumeSnapshots, func(k *config.Key) *int { return k.Snapshots.MaxVolume }),
 	)...)
 }
