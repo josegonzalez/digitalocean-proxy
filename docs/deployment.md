@@ -36,6 +36,12 @@ keys:
     firewalls: {max: 1}
 ```
 
+Give each token only the scopes its key's policy needs. `digitalocean-proxy scopes` prints that list for each key. See [Token scopes](configuration.md#token-scopes).
+
+```shell
+digitalocean-proxy scopes --config digitalocean-proxy.yml
+```
+
 ## Add a second cap
 
 digitalocean-proxy is one layer. Also set limits in DigitalOcean itself, for each dedicated team:

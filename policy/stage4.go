@@ -3,6 +3,8 @@ package policy
 import (
 	"encoding/json"
 	"strconv"
+
+	"github.com/josegonzalez/digitalocean-proxy/config"
 )
 
 var clusterCreateFields = []string{
@@ -45,20 +47,23 @@ func PoolNodes(autoScale bool, count, minNodes, maxNodes int) int {
 func init() {
 	for _, p := range []string{
 		"/v2/kubernetes/options", "/v2/kubernetes/clusters", "/v2/kubernetes/clusters/{uuid}",
-		"/v2/kubernetes/clusters/{uuid}/credentials", "/v2/kubernetes/clusters/{uuid}/kubeconfig",
 		"/v2/kubernetes/clusters/{uuid}/upgrades", "/v2/kubernetes/clusters/{uuid}/node_pools",
 		"/v2/kubernetes/clusters/{uuid}/node_pools/{uuid}",
 		"/v2/kubernetes/clusters/{uuid}/destroy_with_associated_resources",
 	} {
-		add("GET", p, "kubernetes")
+		add("GET", p, "kubernetes", scopes("kubernetes:read"))
 	}
+	add("GET", "/v2/kubernetes/clusters/{uuid}/credentials", "kubernetes", scopes("kubernetes:access_cluster"))
+	add("GET", "/v2/kubernetes/clusters/{uuid}/kubeconfig", "kubernetes", scopes("kubernetes:access_cluster"))
 	add("POST", "/v2/kubernetes/clusters", "kubernetes",
+		scopesUnlessCapped(func(k *config.Key) bool { return isZero(k.Kubernetes.Max) }, "kubernetes:create"),
 		fields(clusterCreateFields...), static(clusterCreateStatic), needs(clusterNeeds), dynamic(clusterCreateDynamic),
 	)
-	add("PUT", "/v2/kubernetes/clusters/{uuid}", "kubernetes", fields(clusterUpdateFields...), static(func(r *Request) *Rejection {
+	add("PUT", "/v2/kubernetes/clusters/{uuid}", "kubernetes", scopes("kubernetes:update"), fields(clusterUpdateFields...), static(func(r *Request) *Rejection {
 		return highAvailability(r, false)
 	}))
 	add("POST", "/v2/kubernetes/clusters/{uuid}/node_pools", "kubernetes",
+		scopes("kubernetes:update"),
 		fields(poolCreateFields...),
 		static(func(r *Request) *Rejection {
 			_, rej := newPool(r, r.Body)
@@ -71,6 +76,7 @@ func init() {
 		}),
 	)
 	add("PUT", "/v2/kubernetes/clusters/{uuid}/node_pools/{uuid}", "kubernetes",
+		scopes("kubernetes:update"),
 		fields(poolUpdateFields...),
 		static(func(r *Request) *Rejection {
 			_, rej := poolNumbers(r.Body, Pool{})
@@ -78,10 +84,10 @@ func init() {
 		}),
 		needs(clusterNeeds), dynamic(poolUpdateDynamic), effect(poolUpdateEffect),
 	)
-	add("POST", "/v2/kubernetes/clusters/{uuid}/upgrade", "kubernetes")
-	add("DELETE", "/v2/kubernetes/clusters/{uuid}", "kubernetes")
-	add("DELETE", "/v2/kubernetes/clusters/{uuid}/node_pools/{uuid}", "kubernetes")
-	add("DELETE", "/v2/kubernetes/clusters/{uuid}/destroy_with_associated_resources/dangerous", "kubernetes")
+	add("POST", "/v2/kubernetes/clusters/{uuid}/upgrade", "kubernetes", scopes("kubernetes:update"))
+	add("DELETE", "/v2/kubernetes/clusters/{uuid}", "kubernetes", scopes("kubernetes:delete"))
+	add("DELETE", "/v2/kubernetes/clusters/{uuid}/node_pools/{uuid}", "kubernetes", scopes("kubernetes:update"))
+	add("DELETE", "/v2/kubernetes/clusters/{uuid}/destroy_with_associated_resources/dangerous", "kubernetes", scopes("kubernetes:delete"))
 }
 
 func clusterNeeds(r *Request) Needs {

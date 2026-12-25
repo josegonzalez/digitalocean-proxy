@@ -164,6 +164,11 @@ type Route struct {
 	needs   func(*Request) Needs
 	dynamic func(*Request, *State) *Rejection
 	effect  func(*Request, *State) *Effect
+
+	// scopes returns the DigitalOcean token scopes the route needs for a
+	// key. It returns none when the key's policy can never let the route
+	// through.
+	scopes func(*config.Key) []string
 }
 
 type segment struct {
@@ -223,6 +228,45 @@ func dynamic(fn func(*Request, *State) *Rejection) option {
 	return func(r *Route) { r.dynamic = fn }
 }
 func effect(fn func(*Request, *State) *Effect) option { return func(r *Route) { r.effect = fn } }
+
+// scopes sets the DigitalOcean scopes the route needs.
+func scopes(names ...string) option {
+	return scopesFor(func(*config.Key) []string { return names })
+}
+
+// scopesFor sets scopes that depend on the key's policy.
+func scopesFor(fn func(*config.Key) []string) option {
+	return func(r *Route) { r.scopes = fn }
+}
+
+// scopesUnlessCapped sets the scopes of a create route that a cap of 0 in
+// the key's policy closes. A closed route needs no scope.
+func scopesUnlessCapped(capped func(*config.Key) bool, names ...string) option {
+	return scopesFor(func(k *config.Key) []string {
+		if capped(k) {
+			return nil
+		}
+		return names
+	})
+}
+
+// perMethod sets one scope per method, given as method, scope pairs. It is
+// for a route registered for several methods with addAll.
+func perMethod(pairs ...string) option {
+	return func(r *Route) {
+		for i := 0; i+1 < len(pairs); i += 2 {
+			if pairs[i] == r.Method {
+				name := pairs[i+1]
+				r.scopes = func(*config.Key) []string { return []string{name} }
+			}
+		}
+	}
+}
+
+// isZero reports whether an optional cap is set to 0.
+func isZero(limit *int) bool {
+	return limit != nil && *limit == 0
+}
 
 // Match finds the route for a method and path. The path must already have
 // passed the path form check.

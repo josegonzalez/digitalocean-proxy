@@ -9,15 +9,19 @@ import (
 
 func init() {
 	// Always allowed.
-	for _, p := range []string{"/v2/account", "/v2/sizes", "/v2/regions", "/v2/images", "/v2/images/{slug}", "/v2/actions/{int}"} {
-		add("GET", p, "")
-	}
+	add("GET", "/v2/account", "", scopes("account:read"))
+	add("GET", "/v2/sizes", "", scopes("sizes:read", "regions:read"))
+	add("GET", "/v2/regions", "", scopes("regions:read"))
+	add("GET", "/v2/images", "", scopes("image:read"))
+	add("GET", "/v2/images/{slug}", "", scopes("image:read"))
+	add("GET", "/v2/actions/{int}", "", scopes("actions:read"))
 
 	// Droplets.
 	for _, p := range []string{"/v2/droplets", "/v2/droplets/{int}", "/v2/droplets/{int}/actions", "/v2/droplets/{int}/actions/{int}"} {
-		add("GET", p, "droplets")
+		add("GET", p, "droplets", scopes("droplet:read"))
 	}
 	add("DELETE", "/v2/droplets/{int}", "droplets",
+		scopes("droplet:delete"),
 		needs(func(r *Request) Needs {
 			n := Needs{}
 			workerNeeds(r, &n)
@@ -26,74 +30,96 @@ func init() {
 		dynamic(notWorker),
 	)
 	add("POST", "/v2/droplets", "droplets",
+		scopesUnlessCapped(func(k *config.Key) bool { return isZero(k.Droplets.Max) }, "droplet:create"),
 		fields("name", "names", "region", "size", "image", "ssh_keys", "backups", "backup_policy", "ipv6",
 			"private_networking", "public_networking", "monitoring", "user_data", "volumes", "tags", "vpc_uuid",
 			"subnet_uuid", "with_droplet_agent", "gpu_partition_mode"),
 		static(dropletCreateStatic), needs(dropletCreateNeeds), dynamic(dropletCreateDynamic),
 	)
 	add("POST", "/v2/droplets/{int}/actions", "droplets",
+		scopesFor(dropletActionScopes),
 		fields("type", "size", "disk", "image", "name", "backup_policy"),
 		static(dropletActionStatic), needs(dropletActionNeeds), dynamic(dropletActionDynamic), effect(dropletActionEffect),
 	)
 
 	// Volumes.
-	for _, p := range []string{"/v2/volumes", "/v2/volumes/{uuid}", "/v2/volumes/{uuid}/actions", "/v2/volumes/{uuid}/actions/{int}"} {
-		add("GET", p, "volumes")
-	}
-	add("DELETE", "/v2/volumes/{uuid}", "volumes")
+	add("GET", "/v2/volumes", "volumes", scopes("block_storage:read"))
+	add("GET", "/v2/volumes/{uuid}", "volumes", scopes("block_storage:read"))
+	add("GET", "/v2/volumes/{uuid}/actions", "volumes", scopes("block_storage_action:read"))
+	add("GET", "/v2/volumes/{uuid}/actions/{int}", "volumes", scopes("block_storage_action:read"))
+	add("DELETE", "/v2/volumes/{uuid}", "volumes", scopes("block_storage:delete"))
 	add("POST", "/v2/volumes", "volumes",
+		scopesUnlessCapped(volumeCreateCapped, "block_storage:create"),
 		fields("region", "name", "description", "size_gigabytes", "snapshot_id", "filesystem_type", "filesystem_label", "tags"),
 		static(volumeCreateStatic), needs(volumeNeeds), dynamic(volumeCreateDynamic),
 	)
 	add("POST", "/v2/volumes/{uuid}/actions", "volumes",
+		scopes("block_storage_action:create"),
 		fields("type", "droplet_id", "size_gigabytes", "region"),
 		static(volumeActionStatic), needs(volumeActionNeeds), dynamic(volumeActionDynamic), effect(volumeActionEffect),
 	)
 
 	// Firewalls.
-	add("GET", "/v2/firewalls", "firewalls")
-	add("GET", "/v2/firewalls/{uuid}", "firewalls")
-	add("POST", "/v2/firewalls", "firewalls", countLimit(CountFirewalls, func(k *config.Key) *int { return k.Firewalls.Max })...)
-	addAll([]string{"PUT", "DELETE"}, "/v2/firewalls/{uuid}", "firewalls")
+	add("GET", "/v2/firewalls", "firewalls", scopes("firewall:read"))
+	add("GET", "/v2/firewalls/{uuid}", "firewalls", scopes("firewall:read"))
+	add("POST", "/v2/firewalls", "firewalls", join(
+		[]option{scopesUnlessCapped(func(k *config.Key) bool { return isZero(k.Firewalls.Max) }, "firewall:create")},
+		countLimit(CountFirewalls, func(k *config.Key) *int { return k.Firewalls.Max }),
+	)...)
+	addAll([]string{"PUT", "DELETE"}, "/v2/firewalls/{uuid}", "firewalls", perMethod("PUT", "firewall:update", "DELETE", "firewall:delete"))
 	for _, sub := range []string{"droplets", "tags", "rules"} {
-		addAll([]string{"POST", "DELETE"}, "/v2/firewalls/{uuid}/"+sub, "firewalls")
+		addAll([]string{"POST", "DELETE"}, "/v2/firewalls/{uuid}/"+sub, "firewalls", scopes("firewall:update"))
 	}
 
 	// VPCs.
 	for _, p := range []string{"/v2/vpcs", "/v2/vpcs/{uuid}", "/v2/vpcs/{uuid}/members"} {
-		add("GET", p, "vpcs")
+		add("GET", p, "vpcs", scopes("vpc:read"))
 	}
 	add("POST", "/v2/vpcs", "vpcs", join(
-		[]option{fields("name", "region", "description", "ip_range"), static(func(r *Request) *Rejection {
-			return regionAllowed(r, r.Key.VPCs.Regions)
-		})},
+		[]option{
+			scopesUnlessCapped(func(k *config.Key) bool { return isZero(k.VPCs.Max) }, "vpc:create"),
+			fields("name", "region", "description", "ip_range"), static(func(r *Request) *Rejection {
+				return regionAllowed(r, r.Key.VPCs.Regions)
+			}),
+		},
 		countLimit(CountVPCs, func(k *config.Key) *int { return k.VPCs.Max }),
 	)...)
-	addAll([]string{"PUT", "PATCH", "DELETE"}, "/v2/vpcs/{uuid}", "vpcs")
+	addAll([]string{"PUT", "PATCH", "DELETE"}, "/v2/vpcs/{uuid}", "vpcs",
+		perMethod("PUT", "vpc:update", "PATCH", "vpc:update", "DELETE", "vpc:delete"))
 
 	// Domains and records.
-	add("GET", "/v2/domains", "domains")
+	add("GET", "/v2/domains", "domains", scopes("domain:read"))
 	add("POST", "/v2/domains", "domains", join(
-		[]option{fields("name", "ip_address"), static(domainCreateStatic)},
+		[]option{
+			scopesUnlessCapped(func(k *config.Key) bool { return isZero(k.Domains.Max) }, "domain:create"),
+			fields("name", "ip_address"), static(domainCreateStatic),
+		},
 		countLimit(CountDomains, func(k *config.Key) *int { return k.Domains.Max }),
 	)...)
-	addAll([]string{"GET", "DELETE"}, "/v2/domains/{domain}", "domains", static(domainNamed))
-	addAll([]string{"GET", "POST"}, "/v2/domains/{domain}/records", "domains", static(domainNamed))
-	addAll([]string{"GET", "PUT", "PATCH", "DELETE"}, "/v2/domains/{domain}/records/{int}", "domains", static(domainNamed))
+	addAll([]string{"GET", "DELETE"}, "/v2/domains/{domain}", "domains", static(domainNamed),
+		perMethod("GET", "domain:read", "DELETE", "domain:delete"))
+	add("GET", "/v2/domains/{domain}/records", "domains", static(domainNamed), scopes("domain:read"))
+	add("POST", "/v2/domains/{domain}/records", "domains", static(domainNamed), scopes("domain:create", "domain:update"))
+	addAll([]string{"GET", "PUT", "PATCH"}, "/v2/domains/{domain}/records/{int}", "domains", static(domainNamed),
+		perMethod("GET", "domain:read", "PUT", "domain:update", "PATCH", "domain:update"))
+	add("DELETE", "/v2/domains/{domain}/records/{int}", "domains", static(domainNamed), scopes("domain:delete", "domain:update"))
 
 	// Reserved IPs, under both names.
 	for _, base := range []string{"/v2/reserved_ips", "/v2/floating_ips"} {
 		for _, p := range []string{"", "/{ip}", "/{ip}/actions", "/{ip}/actions/{int}"} {
-			add("GET", base+p, "reserved_ips")
+			add("GET", base+p, "reserved_ips", scopes("reserved_ip:read"))
 		}
 		add("POST", base, "reserved_ips", join(
-			[]option{fields("region", "project_id"), static(func(r *Request) *Rejection {
-				return regionAllowed(r, r.Key.ReservedIPs.Regions)
-			})},
+			[]option{
+				scopesUnlessCapped(func(k *config.Key) bool { return isZero(k.ReservedIPs.Max) }, "reserved_ip:create"),
+				fields("region", "project_id"), static(func(r *Request) *Rejection {
+					return regionAllowed(r, r.Key.ReservedIPs.Regions)
+				}),
+			},
 			countLimit(CountReservedIPs, func(k *config.Key) *int { return k.ReservedIPs.Max }),
 		)...)
-		add("DELETE", base+"/{ip}", "reserved_ips")
-		add("POST", base+"/{ip}/actions", "reserved_ips", fields("type", "droplet_id"), static(func(r *Request) *Rejection {
+		add("DELETE", base+"/{ip}", "reserved_ips", scopes("reserved_ip:delete"))
+		add("POST", base+"/{ip}/actions", "reserved_ips", scopes("reserved_ip:update"), fields("type", "droplet_id"), static(func(r *Request) *Rejection {
 			typ, rej := r.str("type")
 			if rej != nil {
 				return rej
@@ -106,17 +132,49 @@ func init() {
 	}
 
 	// SSH keys.
-	add("GET", "/v2/account/keys", "ssh_keys")
-	add("GET", "/v2/account/keys/{fingerprint}", "ssh_keys")
-	add("POST", "/v2/account/keys", "ssh_keys", write())
-	addAll([]string{"PUT", "DELETE"}, "/v2/account/keys/{fingerprint}", "ssh_keys", write())
+	add("GET", "/v2/account/keys", "ssh_keys", scopes("ssh_key:read"))
+	add("GET", "/v2/account/keys/{fingerprint}", "ssh_keys", scopes("ssh_key:read"))
+	add("POST", "/v2/account/keys", "ssh_keys", write(), scopes("ssh_key:create"))
+	addAll([]string{"PUT", "DELETE"}, "/v2/account/keys/{fingerprint}", "ssh_keys", write(),
+		perMethod("PUT", "ssh_key:update", "DELETE", "ssh_key:delete"))
 
 	// Tags.
-	add("GET", "/v2/tags", "tags")
-	add("GET", "/v2/tags/{tag}", "tags")
-	add("POST", "/v2/tags", "tags", write())
-	add("DELETE", "/v2/tags/{tag}", "tags", write())
-	addAll([]string{"POST", "DELETE"}, "/v2/tags/{tag}/resources", "tags", write())
+	add("GET", "/v2/tags", "tags", scopes("tag:read"))
+	add("GET", "/v2/tags/{tag}", "tags", scopes("tag:read"))
+	add("POST", "/v2/tags", "tags", write(), scopes("tag:create"))
+	add("DELETE", "/v2/tags/{tag}", "tags", write(), scopes("tag:delete"))
+	addAll([]string{"POST", "DELETE"}, "/v2/tags/{tag}/resources", "tags", write(),
+		perMethod("POST", "tag:create", "DELETE", "tag:delete"))
+}
+
+// dropletActionScopes returns the scopes of the Droplet actions the key can
+// reach. Resize also needs droplet:create and rebuild droplet:admin. The
+// snapshot action needs image:create, and is only reachable with a snapshots
+// section that allows at least one Droplet snapshot.
+func dropletActionScopes(k *config.Key) []string {
+	out := []string{"droplet:update", "droplet:create", "droplet:admin"}
+	if k.Snapshots != nil && !isZero(k.Snapshots.MaxDroplet) {
+		out = append(out, "image:create")
+	}
+	return out
+}
+
+// volumeCreateCapped reports whether no volume create can pass: the section
+// allows no volume, or every region a class can use has a total of 0 GB.
+func volumeCreateCapped(k *config.Key) bool {
+	v := k.Volumes
+	if isZero(v.Max) {
+		return true
+	}
+	for _, c := range v.Classes {
+		for _, region := range c.Regions {
+			limit, ok := v.RegionLimits[region]
+			if !ok || !isZero(limit.MaxTotalGB) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // regionAllowed checks a required region field against an allowlist.

@@ -13,7 +13,13 @@ DigitalOcean can't cap the number, kind or cost of resources per API token. digi
 
 ## Usage
 
-Write a config. `digitalocean-proxy.example.yml` shows every section; this one allows two small Droplets:
+Write a config. `digitalocean-proxy generate` asks for each field and writes the file:
+
+```shell
+digitalocean-proxy generate --config digitalocean-proxy.yml
+```
+
+Or write it by hand. `digitalocean-proxy.example.yml` shows every section; this one allows two small Droplets:
 
 ```yaml
 keys:
@@ -31,6 +37,12 @@ Check the config. This needs no environment variables:
 
 ```shell
 digitalocean-proxy validate --config digitalocean-proxy.yml
+```
+
+Print the scopes the real DigitalOcean token of each key needs, and create the token with those:
+
+```shell
+digitalocean-proxy scopes --config digitalocean-proxy.yml
 ```
 
 Start digitalocean-proxy:
@@ -51,7 +63,7 @@ terraform apply
 
 ## Documentation
 
-- [Configuration](docs/configuration.md) - every config field, the limits, pending changes, budget, audit mode, validating a config and the JSON schema
+- [Configuration](docs/configuration.md) - every config field, the limits, pending changes, budget, audit mode, generating a config, token scopes, validating a config and the JSON schema
 - [Terraform](docs/terraform.md) - provider setup, supported resources and unsupported arguments
 - [Deployment](docs/deployment.md) - where to run digitalocean-proxy and what else to cap
 - [Dokku](docs/dokku.md) - deploying to a Dokku server with docket

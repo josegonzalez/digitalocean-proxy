@@ -10,7 +10,7 @@ import (
 
 func TestCommands(t *testing.T) {
 	cmds := Commands(context.Background(), command.Meta{})
-	for _, name := range []string{"schema", "server", "validate", "version"} {
+	for _, name := range []string{"generate", "schema", "scopes", "server", "validate", "version"} {
 		factory, ok := cmds[name]
 		if !ok {
 			t.Fatalf("command %q is not registered", name)
@@ -19,8 +19,8 @@ func TestCommands(t *testing.T) {
 			t.Fatalf("command %q: %v", name, err)
 		}
 	}
-	if len(cmds) != 4 {
-		t.Errorf("%d commands registered, want 4", len(cmds))
+	if len(cmds) != 6 {
+		t.Errorf("%d commands registered, want 6", len(cmds))
 	}
 }
 
@@ -40,6 +40,13 @@ func TestRun(t *testing.T) {
 	}
 	if code := Run([]string{"validate", "--config", "does-not-exist.yml"}); code == 0 {
 		t.Error("validate with a missing config exited 0")
+	}
+	if code := Run([]string{"scopes", "--config", "digitalocean-proxy.example.yml"}); code != 0 {
+		t.Errorf("scopes of the example config exited %d", code)
+	}
+	// generate asks questions, and --no-input says it can't.
+	if code := Run([]string{"generate", "--no-input"}); code == 0 {
+		t.Error("generate with --no-input exited 0")
 	}
 	if code := Run([]string{"schema", "--output", filepath.Join(t.TempDir(), "schema.json")}); code != 0 {
 		t.Errorf("schema exited %d", code)

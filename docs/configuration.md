@@ -460,11 +460,191 @@ keys:
 - Pending changes and the snapshot floor are tracked as in normal mode.
 - digitalocean-proxy logs a warning at startup for each key in audit mode, because such a key has no limits.
 
+## Generating a config
+
+`digitalocean-proxy generate` writes a config by asking questions.
+
+A config typed by hand is easy to get wrong: a misspelled section, a size with no region list, a missing required field. `generate` asks for every field of the sections you turn on, asks again when an answer can't be used, and only writes a config that passes [validate](#validating-a-config).
+
+```shell
+digitalocean-proxy generate --config digitalocean-proxy.yml
+```
+
+Example output, for a key that allows two firewalls and nothing else:
+
+```text
+Upstream API to forward to (empty for https://api.digitalocean.com):
+Monthly price of 1 GB of volume storage in USD, used by budgets (empty for 0.10):
+How long a pending change is remembered (empty for 1h):
+Key name, used in logs: agent-1
+Environment variable holding the value the agent sends as its token [DIGITALOCEAN_PROXY_KEY_AGENT_1]:
+Environment variable holding the real DigitalOcean token of this key's team [DO_TOKEN_AGENT_1]:
+Lookups are off: DO_TOKEN_AGENT_1 is not set, so regions, sizes and images are not checked against DigitalOcean.
+Audit mode: log what would be rejected and forward it anyway? [y/N]:
+Monthly budget in USD for Droplets, Kubernetes nodes and volumes (empty for none):
+Allow Droplets? [y/N]:
+Allow volumes? [y/N]:
+Allow firewalls? [y/N]: y
+Most firewalls (0 allows reads and deletes only): 2
+Allow VPCs? [y/N]:
+```
+
+After the last section it shows the config and asks before writing it.
+
+Example output:
+
+```text
+Add another key? [y/N]:
+
+# yaml-language-server: $schema=https://raw.githubusercontent.com/josegonzalez/digitalocean-proxy/main/schema.json
+keys:
+  - name: agent-1
+    key_env: DIGITALOCEAN_PROXY_KEY_AGENT_1
+    token_env: DO_TOKEN_AGENT_1
+    firewalls: {max: 2}
+
+Write this to digitalocean-proxy.yml? [y/N]: y
+Wrote digitalocean-proxy.yml.
+
+Scopes for the DigitalOcean token of agent-1:
+  account:read
+  actions:read
+  droplet:read
+  firewall:create
+  firewall:delete
+  firewall:read
+  firewall:update
+  image:read
+  regions:read
+  sizes:read
+  snapshot:read
+Environment variables to set for agent-1:
+  DIGITALOCEAN_PROXY_KEY_AGENT_1  the value the agent sends as its token
+  DO_TOKEN_AGENT_1  the DigitalOcean token with the scopes above
+
+Check the config with:
+  digitalocean-proxy validate --config digitalocean-proxy.yml
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--config` | `digitalocean-proxy.yml` | The config file to write, or to add a key to. |
+
+- A value in brackets is the default, used when the answer is empty. An optional field is left out of the config when its answer is empty.
+- A list is typed on one line, separated by commas or spaces.
+- One run can add several keys. A key's name, `key_env` and `token_env` can't repeat those of another key.
+- When the config file exists, `generate` asks whether to add a key to it, overwrite it or cancel. A file that is not valid can only be overwritten.
+- Adding a key keeps the comments of the existing file. Blank lines and the alignment of comments are not kept.
+- Nothing is written until you confirm, and the file is replaced in one step.
+- The scopes printed at the end are the ones [scopes](#token-scopes) prints for the new keys.
+- `generate` needs a terminal. It fails when its input is not one, and with `--no-input`.
+- `generate` always works on a file. When `DIGITALOCEAN_PROXY_CONFIG` is set it warns that `server` reads the variable and not the file.
+
+### Checking answers against DigitalOcean
+
+When the environment variable a key names as `token_env` is set, `generate` uses that token to fetch what DigitalOcean offers, and checks the regions, sizes, images, database engines and Kubernetes node sizes you type against it.
+
+Without this, a mistyped slug such as `nyc33` makes a valid config that allows nothing.
+
+```shell
+export DO_TOKEN_AGENT_1="your-team-digitalocean-token"
+digitalocean-proxy generate --config digitalocean-proxy.yml
+```
+
+Example output:
+
+```text
+Lookups are on: regions, sizes and images are checked against DigitalOcean with the token in DO_TOKEN_AGENT_1. Answer ? to list them.
+Allow VPCs? [y/N]: y
+Most VPCs, including the default VPC of each region (0 allows reads and deletes only): 2
+Regions VPCs can be created in, comma-separated: nyc33
+  Unknown region "nyc33", closest: nyc3.
+Regions VPCs can be created in, comma-separated: nyc3
+```
+
+- An answer of `?` prints the list. Droplet sizes are listed with their monthly price.
+- An image that DigitalOcean does not list is kept when you confirm it, because a policy can name any image. An image given as a number, such as a snapshot ID, is not checked.
+- Each list is fetched on its own. When one can't be fetched, for example because the token lacks its scope, `generate` warns once and does not check those values.
+- The lists are fetched from the config's `upstream`.
+
+## Token scopes
+
+`digitalocean-proxy scopes` prints the DigitalOcean token scopes each key's policy needs.
+
+The real token behind a key should be able to do no more than the key's policy allows. With the exact list you can create that token with custom scopes instead of full access, so a mistake in the policy or in digitalocean-proxy is still stopped by DigitalOcean.
+
+```shell
+digitalocean-proxy scopes --config digitalocean-proxy.yml
+```
+
+Example output, for a key with `firewalls: {max: 2}`:
+
+```text
+agent-1:
+  account:read
+  actions:read
+  droplet:read
+  firewall:create
+  firewall:delete
+  firewall:read
+  firewall:update
+  image:read
+  regions:read
+  sizes:read
+  snapshot:read
+```
+
+Select these under Custom Scopes when you create the token for the key's team in the DigitalOcean control panel.
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--config` | `digitalocean-proxy.yml` | The config file to read. |
+| `--key` | all keys | Only print the scopes of the key with this name. |
+| `--format` | `text` | `text` or `json`. |
+
+- The config is read the same way `server` reads it, so `DIGITALOCEAN_PROXY_CONFIG` is used when it is set. No other environment variable is needed.
+- The list has the scope DigitalOcean names for every request the policy lets through, and for the listings digitalocean-proxy makes itself to count what the team has.
+- It also has the scopes DigitalOcean requires next to those. In the example, `droplet:read`, `image:read` and `snapshot:read` are there because DigitalOcean requires them for the always-allowed reads. digitalocean-proxy still refuses Droplet requests for that key.
+- A section's options change the list. `ssh_keys: {access: read}` needs `ssh_key:read` only. A section with `max: 0` does not need its create scope, unless another allowed request uses it.
+- A key with a budget and a `droplets`, `volumes` or `kubernetes` section also needs to read Droplets, volumes and sizes, because the budget counts all three.
+- A key in [audit mode](#audit-mode) gets a warning. Its requests outside the policy are forwarded, and DigitalOcean refuses the ones that need a scope not in the list.
+- The exit code is 1 when the config is not valid.
+
+`--format json` writes the list to stdout for scripts:
+
+```shell
+digitalocean-proxy scopes --config digitalocean-proxy.yml --key agent-1 --format json
+```
+
+Example output:
+
+```json
+[
+  {
+    "key": "agent-1",
+    "audit": false,
+    "scopes": [
+      "account:read",
+      "actions:read",
+      "droplet:read",
+      "firewall:create",
+      "firewall:delete",
+      "firewall:read",
+      "firewall:update",
+      "image:read",
+      "regions:read",
+      "sizes:read",
+      "snapshot:read"
+    ]
+  }
+]
+```
+
 ## Validating a config
 
 `digitalocean-proxy validate` checks a config without starting the server.
 
-Starting the server is otherwise the only check, and it needs the environment variables of every key. `validate` needs none of them, so it can run in CI or on a machine that holds no tokens.
+Starting the server is otherwise the only check of a config written by hand, and it needs the environment variables of every key. `validate` needs none of them, so it can run in CI or on a machine that holds no tokens.
 
 ```shell
 digitalocean-proxy validate --config digitalocean-proxy.yml
