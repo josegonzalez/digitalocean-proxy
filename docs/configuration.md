@@ -101,7 +101,7 @@ keys:
 
 - Account, size, region, image and action reads are always allowed, because the Terraform provider needs them for every resource.
 - `max: 0` on a section allows reads and deletes but no creates. Negative numbers are a startup error.
-- A missing required field, an empty list, an empty map or an unknown field is a startup error.
+- A missing required field, an empty list, an empty map or an unknown field is a startup error. Startup lists every problem it finds, and [validate](#validating-a-config) finds them without starting the server.
 - Entries under `droplets.sizes`, `volumes.classes`, `databases.sizes` and `kubernetes.node_sizes` need a `max` of at least 1. An entry without its own `regions`, `images` or `engines` uses the section's list. When neither sets one, it is a startup error.
 - See [What is blocked](#what-is-blocked) for the routes that are blocked even inside an allowed section.
 
@@ -459,6 +459,96 @@ keys:
 - An unknown key, a malformed path and an oversized body are still refused.
 - Pending changes and the snapshot floor are tracked as in normal mode.
 - digitalocean-proxy logs a warning at startup for each key in audit mode, because such a key has no limits.
+
+## Validating a config
+
+`digitalocean-proxy validate` checks a config without starting the server.
+
+Starting the server is otherwise the only check, and it needs the environment variables of every key. `validate` needs none of them, so it can run in CI or on a machine that holds no tokens.
+
+```shell
+digitalocean-proxy validate --config digitalocean-proxy.yml
+```
+
+Example output:
+
+```text
+digitalocean-proxy.yml is valid
+```
+
+A config with problems lists every one of them.
+
+Example output:
+
+```text
+digitalocean-proxy.yml is not valid:
+  keys[0].firewall: unknown field
+  keys[0].projects.max: is required
+```
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--config` | `digitalocean-proxy.yml` | The config file to check. |
+| `--env` | off | Also check the environment variables the keys name. |
+| `--format` | `text` | `text` or `json`. |
+
+- The config is read the same way `server` reads it, so `DIGITALOCEAN_PROXY_CONFIG` is checked when it is set. See [Where the config comes from](#where-the-config-comes-from).
+- The config is checked against the [JSON schema](#json-schema) first. The rules a schema can't express are checked once it passes: unique key names, no two volume classes with the same `max_size_gb`, a `regions`, `images` or `engines` list for every size and class, a valid `upstream` and a positive `pending_timeout`.
+- A value must have the type the schema gives it. `audit: "yes"` and `name: 1` are problems.
+- `--env` reports an environment variable that is missing or empty, and two keys that share a key value or a real token.
+- The exit code is 0 when the config is valid and 1 when it is not.
+- `server` runs the same checks at startup, with the environment variables, and also lists every problem.
+
+`--format json` writes the result to stdout for scripts:
+
+```shell
+digitalocean-proxy validate --config digitalocean-proxy.yml --format json
+```
+
+Example output:
+
+```json
+{
+  "valid": false,
+  "problems": [
+    {
+      "path": "keys[0].firewall",
+      "message": "unknown field"
+    },
+    {
+      "path": "keys[0].projects.max",
+      "message": "is required"
+    }
+  ]
+}
+```
+
+- `path` is empty for a problem that is not at one place in the config, such as a config file that can't be read.
+
+## JSON schema
+
+`digitalocean-proxy schema` prints the JSON schema of the config.
+
+With the schema, an editor completes field names, shows what each field does and marks mistakes while you type.
+
+```shell
+digitalocean-proxy schema --output schema.json
+```
+
+The schema of the `main` branch is published at `https://raw.githubusercontent.com/josegonzalez/digitalocean-proxy/main/schema.json`. An editor that uses yaml-language-server picks it up from a comment on the first line of the config:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/josegonzalez/digitalocean-proxy/main/schema.json
+keys:
+  - name: agent-1
+    key_env: DIGITALOCEAN_PROXY_KEY_AGENT_1
+    token_env: DO_TOKEN_AGENT_1
+    firewalls: {max: 2}
+```
+
+- `--output` defaults to `-`, which writes to stdout.
+- The schema is generated from the code that loads the config, so the output of `schema` always matches the digitalocean-proxy that printed it. The published copy matches `main`.
+- The schema covers the shape of a config: field names, types, required fields, minimums, empty lists and maps, and allowed values. Use [validate](#validating-a-config) for the rules beyond that.
 
 ## Requests and responses
 

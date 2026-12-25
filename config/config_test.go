@@ -1,8 +1,11 @@
 package config
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -191,5 +194,164 @@ func TestDocExamplesLoad(t *testing.T) {
 	}
 	if loaded < 15 {
 		t.Errorf("only %d config examples found", loaded)
+	}
+}
+
+// paths returns the problem paths of err, which must be a Problems.
+func paths(t *testing.T, err error) []string {
+	t.Helper()
+	var problems Problems
+	if !errors.As(err, &problems) {
+		t.Fatalf("error is %T, want Problems: %v", err, err)
+	}
+	out := make([]string, len(problems))
+	for i, p := range problems {
+		out[i] = p.Path
+	}
+	return out
+}
+
+func TestParseNeedsNoEnv(t *testing.T) {
+	cfg, err := Parse([]byte("keys:\n  - {name: a, key_env: NOPE, token_env: NOPE_TOO, firewalls: {max: 1}}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k := cfg.Keys[0]; k.KeyValue != "" || k.Token != "" {
+		t.Errorf("Parse read the environment: %+v", k)
+	}
+	if cfg.UpstreamURL == nil || cfg.PendingTimeout != time.Hour {
+		t.Errorf("defaults not applied: %+v", cfg)
+	}
+}
+
+func TestParseReportsEverySchemaProblem(t *testing.T) {
+	_, err := Parse([]byte(one(
+		"firewall: {max: 1}",
+		"firewalls: {}",
+		"projects: {max: -1}",
+		"domains: {}",
+		"ssh_keys: {access: admin}",
+		"droplets: {regions: [nyc3], images: [123, true], sizes: {s: {max: 0}}}",
+		"volumes: {regions: [nyc3], classes: [{max: 1}]}",
+		"audit: \"yes\"",
+	)))
+	want := []string{
+		"keys[0].audit",
+		"keys[0].domains",
+		"keys[0].droplets.images[1]",
+		"keys[0].droplets.sizes.s.max",
+		"keys[0].firewall",
+		"keys[0].firewalls.max",
+		"keys[0].projects.max",
+		"keys[0].ssh_keys.access",
+		"keys[0].volumes.classes[0].max_size_gb",
+	}
+	if got := paths(t, err); !slices.Equal(got, want) {
+		t.Errorf("paths\n got %v\nwant %v", got, want)
+	}
+	for _, want := range []string{
+		"keys[0].firewall: unknown field",
+		"keys[0].firewalls.max: is required",
+		"keys[0].projects.max: must be at least 0",
+		"keys[0].domains: must not be empty",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error lacks %q:\n%v", want, err)
+		}
+	}
+}
+
+func TestParseReportsEveryRuleProblem(t *testing.T) {
+	data := "upstream: nope\npending_timeout: soon\nkeys:\n" +
+		"  - name: a\n    key_env: K1\n    token_env: T1\n" +
+		"    droplets: {sizes: {s: {max: 1}}}\n" +
+		"    databases: {sizes: {d: {max: 1}}}\n" +
+		"  - name: a\n    key_env: K2\n    token_env: T2\n" +
+		"    volumes: {classes: [{max_size_gb: 50, max: 1}, {max_size_gb: 50, max: 2, regions: [nyc3]}]}\n"
+	_, err := Parse([]byte(data))
+	want := []string{
+		"keys[0].databases.sizes.d.engines",
+		"keys[0].databases.sizes.d.regions",
+		"keys[0].droplets.sizes.s.images",
+		"keys[0].droplets.sizes.s.regions",
+		"keys[1].name",
+		"keys[1].volumes.classes[0].regions",
+		"keys[1].volumes.classes[1].max_size_gb",
+		"pending_timeout",
+		"upstream",
+	}
+	if got := paths(t, err); !slices.Equal(got, want) {
+		t.Errorf("paths\n got %v\nwant %v", got, want)
+	}
+}
+
+func TestParseOddDocuments(t *testing.T) {
+	cases := map[string]string{
+		"empty":           "",
+		"not a mapping":   "- a\n- b\n",
+		"invalid YAML":    "keys: [",
+		"null section":    one("firewalls:"),
+		"null key":        "keys:\n  -\n",
+		"number as name":  "keys:\n  - {name: 1, key_env: K1, token_env: T1}\n",
+		"non-string keys": "1: 2\n",
+	}
+	for name, data := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse([]byte(data))
+			if len(paths(t, err)) == 0 {
+				t.Fatal("no problems reported")
+			}
+		})
+	}
+}
+
+func TestNumericImageLoads(t *testing.T) {
+	cfg, err := Parse([]byte(one("droplets: {regions: [nyc3], images: [12345, ubuntu-24-04-x64], sizes: {s: {max: 1}}}")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Keys[0].Droplets.Sizes["s"].Images; !slices.Equal(got, []string{"12345", "ubuntu-24-04-x64"}) {
+		t.Errorf("images %v", got)
+	}
+}
+
+func TestResolveEnv(t *testing.T) {
+	two := func(key1, token1, key2, token2 string) *Config {
+		t.Helper()
+		cfg, err := Parse([]byte(fmt.Sprintf("keys:\n  - {name: a, key_env: %s, token_env: %s}\n  - {name: b, key_env: %s, token_env: %s}\n", key1, token1, key2, token2)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	t.Run("resolves", func(t *testing.T) {
+		cfg := two("K1", "T1", "K2", "T2")
+		if err := cfg.ResolveEnv(getenv); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Keys[1].KeyValue != "key-2" || cfg.Keys[1].Token != "token-2" {
+			t.Errorf("key %+v", cfg.Keys[1])
+		}
+	})
+	t.Run("every missing variable", func(t *testing.T) {
+		err := two("NOPE", "EMPTY", "K2", "NOPE").ResolveEnv(getenv)
+		want := []string{"keys[0].key_env", "keys[0].token_env", "keys[1].token_env"}
+		if got := paths(t, err); !slices.Equal(got, want) {
+			t.Errorf("paths %v, want %v", got, want)
+		}
+	})
+	t.Run("shared values", func(t *testing.T) {
+		err := two("K1", "T1", "K1B", "T1B").ResolveEnv(getenv)
+		want := []string{"keys[1].key_env", "keys[1].token_env"}
+		if got := paths(t, err); !slices.Equal(got, want) {
+			t.Errorf("paths %v, want %v", got, want)
+		}
+	})
+}
+
+func TestProblemsError(t *testing.T) {
+	err := Problems{{Path: "keys[0].name", Message: "is required"}, {Message: "parsing config: bad"}}
+	if got, want := err.Error(), "keys[0].name: is required\nparsing config: bad"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }

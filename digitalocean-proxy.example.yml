@@ -1,4 +1,5 @@
 ---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/josegonzalez/digitalocean-proxy/main/schema.json
 # upstream: https://api.digitalocean.com  # optional
 # volume_price_per_gb_usd: 0.10           # optional, only used by budgets
 # pending_timeout: 1h                     # optional

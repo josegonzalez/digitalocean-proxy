@@ -27,6 +27,12 @@ keys:
         s-1vcpu-1gb: {max: 2}
 ```
 
+Check the config. This needs no environment variables:
+
+```shell
+digitalocean-proxy validate --config digitalocean-proxy.yml
+```
+
 Start digitalocean-proxy:
 
 ```shell
@@ -45,7 +51,7 @@ terraform apply
 
 ## Documentation
 
-- [Configuration](docs/configuration.md) - every config field, the limits, pending changes, budget and audit mode
+- [Configuration](docs/configuration.md) - every config field, the limits, pending changes, budget, audit mode, validating a config and the JSON schema
 - [Terraform](docs/terraform.md) - provider setup, supported resources and unsupported arguments
 - [Deployment](docs/deployment.md) - where to run digitalocean-proxy and what else to cap
 - [Dokku](docs/dokku.md) - deploying to a Dokku server with docket
@@ -57,4 +63,10 @@ make build
 make vet
 make test
 make lint
+```
+
+`schema.json` is generated from the config structs. After changing them, regenerate it:
+
+```shell
+make schema
 ```
