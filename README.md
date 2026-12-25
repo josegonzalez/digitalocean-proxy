@@ -2,7 +2,7 @@
 
 A limiting proxy for the DigitalOcean API.
 
-DigitalOcean can't cap the number, kind or cost of resources per API token. digitalocean-proxy sits between Terraform and `api.digitalocean.com`. An agent points Terraform at the proxy and uses a proxy-issued key as its token. The proxy looks up that key's policy, rejects anything outside it, and forwards the rest with the real DigitalOcean token.
+DigitalOcean can't cap the number, kind or cost of resources per API token. digitalocean-proxy sits between Terraform and `api.digitalocean.com`. An agent points Terraform at it and uses a key it issued as the token. digitalocean-proxy looks up that key's policy, rejects anything outside it, and forwards the rest with the real DigitalOcean token.
 
 - Each key maps to its own DigitalOcean team, with its own real token and limits.
 - There is no database. Counts come from asking DigitalOcean what the team has.
@@ -13,27 +13,42 @@ DigitalOcean can't cap the number, kind or cost of resources per API token. digi
 
 ## Usage
 
+Write a config. `digitalocean-proxy.example.yml` shows every section; this one allows two small Droplets:
+
+```yaml
+keys:
+  - name: agent-1
+    key_env: DIGITALOCEAN_PROXY_KEY_AGENT_1
+    token_env: DO_TOKEN_AGENT_1
+    droplets:
+      regions: [nyc3]
+      images: [ubuntu-24-04-x64]
+      sizes:
+        s-1vcpu-1gb: {max: 2}
+```
+
+Start digitalocean-proxy:
+
 ```shell
-export DIGITALOCEAN_PROXY_KEY_AGENT_1=<a long random value>
-export DO_TOKEN_AGENT_1=<the team's DigitalOcean token>
+export DIGITALOCEAN_PROXY_KEY_AGENT_1="$(openssl rand -hex 32)"
+export DO_TOKEN_AGENT_1="your-team-digitalocean-token"
 digitalocean-proxy server --config digitalocean-proxy.yml
 ```
 
-See `digitalocean-proxy.example.yml` for a config, and point Terraform at the proxy:
+Point Terraform at it:
 
-```hcl
-provider "digitalocean" {
-  api_endpoint = "http://localhost:5000"
-  token        = var.digitalocean_proxy_key
-}
+```shell
+export DIGITALOCEAN_API_URL=http://localhost:5000
+export DIGITALOCEAN_TOKEN="$DIGITALOCEAN_PROXY_KEY_AGENT_1"
+terraform apply
 ```
 
 ## Documentation
 
-- [Configuration](docs/configuration.md)
-- [Terraform](docs/terraform.md)
-- [Deployment](docs/deployment.md)
-- [Dokku](docs/dokku.md)
+- [Configuration](docs/configuration.md) - every config field, the limits, pending changes, budget and audit mode
+- [Terraform](docs/terraform.md) - provider setup, supported resources and unsupported arguments
+- [Deployment](docs/deployment.md) - where to run digitalocean-proxy and what else to cap
+- [Dokku](docs/dokku.md) - deploying to a Dokku server with docket
 
 ## Development
 

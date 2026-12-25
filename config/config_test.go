@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -160,5 +161,35 @@ func TestExampleConfigLoads(t *testing.T) {
 	}
 	if k := cfg.Keys[0]; k.Kubernetes == nil || k.Databases == nil || *k.BudgetMonthlyUSD != 40 {
 		t.Errorf("example key %+v", k)
+	}
+}
+
+// TestDocExamplesLoad loads every YAML block in the docs that is a config.
+func TestDocExamplesLoad(t *testing.T) {
+	files, err := filepath.Glob("../docs/*.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files = append(files, "../README.md")
+	loaded := 0
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts := strings.Split(string(data), "```")
+		for i := 1; i < len(parts); i += 2 {
+			block, ok := strings.CutPrefix(parts[i], "yaml\n")
+			if !ok || !strings.Contains("\n"+block, "\nkeys:\n") {
+				continue
+			}
+			if _, err := Load([]byte(block), func(name string) string { return "value-of-" + name }); err != nil {
+				t.Errorf("%s, block %d: %v", file, i/2+1, err)
+			}
+			loaded++
+		}
+	}
+	if loaded < 15 {
+		t.Errorf("only %d config examples found", loaded)
 	}
 }
