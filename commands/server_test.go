@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/josegonzalez/cli-skeleton/command"
 )
 
 const valid = "keys:\n  - {name: a, key_env: K, token_env: T, firewalls: {max: 1}}\n"
@@ -54,6 +56,48 @@ func TestLoadConfig(t *testing.T) {
 	})
 	t.Run("invalid YAML in the variable", func(t *testing.T) {
 		if _, err := LoadConfig(env("keys: ["), noFile, DefaultConfigPath, false); err == nil {
+			t.Fatal("want an error")
+		}
+	})
+}
+
+func TestLoadConfigListsEveryProblem(t *testing.T) {
+	_, err := LoadConfig(env(invalid), noFile, DefaultConfigPath, false)
+	var multi *command.MultiError
+	if !errors.As(err, &multi) {
+		t.Fatalf("err is %T, want a MultiError: %v", err, err)
+	}
+	if !strings.Contains(multi.Header, ConfigEnv) || len(multi.Errors) != 2 {
+		t.Fatalf("header %q errors %v", multi.Header, multi.Errors)
+	}
+	if got := multi.Errors[0].Error(); got != "keys[0].firewall: unknown field" {
+		t.Errorf("first problem %q", got)
+	}
+}
+
+func TestLoadConfigChecksEnv(t *testing.T) {
+	read := func(string) ([]byte, error) { return []byte(valid), nil }
+	_, err := LoadConfig(func(string) string { return "" }, read, "x.yml", true)
+	if err == nil || !strings.Contains(err.Error(), "x.yml is not valid:") || !strings.Contains(err.Error(), "environment variable K is missing or empty") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestReadConfig(t *testing.T) {
+	t.Run("from the variable", func(t *testing.T) {
+		data, source, err := ReadConfig(env(valid), noFile, DefaultConfigPath, false)
+		if err != nil || string(data) != valid || source != ConfigEnv {
+			t.Fatalf("data %q source %q err %v", data, source, err)
+		}
+	})
+	t.Run("from the file", func(t *testing.T) {
+		data, source, err := ReadConfig(env(""), func(string) ([]byte, error) { return []byte(valid), nil }, "x.yml", true)
+		if err != nil || string(data) != valid || source != "x.yml" {
+			t.Fatalf("data %q source %q err %v", data, source, err)
+		}
+	})
+	t.Run("empty path", func(t *testing.T) {
+		if _, _, err := ReadConfig(env(""), noFile, "", false); err == nil {
 			t.Fatal("want an error")
 		}
 	})

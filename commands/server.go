@@ -105,32 +105,53 @@ func (c *ServerCommand) Run(args []string) int {
 	})
 }
 
-// LoadConfig reads the config from the DIGITALOCEAN_PROXY_CONFIG environment variable
-// when it is set and not empty, and from the config file otherwise. Setting
-// the variable and passing --config explicitly is an error.
-func LoadConfig(getenv func(string) string, readFile func(string) ([]byte, error), path string, explicit bool) (*config.Config, error) {
+// ReadConfig returns the YAML config and where it came from. It is the value
+// of the DIGITALOCEAN_PROXY_CONFIG environment variable when that is set and
+// not empty, and the contents of the config file otherwise. Setting the
+// variable and passing --config explicitly is an error.
+func ReadConfig(getenv func(string) string, readFile func(string) ([]byte, error), path string, explicit bool) (data []byte, source string, err error) {
 	if inline := getenv(ConfigEnv); inline != "" {
 		if explicit {
-			return nil, fmt.Errorf("both %s and --config are set, use only one", ConfigEnv)
+			return nil, "", fmt.Errorf("both %s and --config are set, use only one", ConfigEnv)
 		}
-		cfg, err := config.Load([]byte(inline), getenv)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", ConfigEnv, err)
-		}
-		return cfg, nil
+		return []byte(inline), ConfigEnv, nil
 	}
 	if path == "" {
-		return nil, errors.New("--config is empty")
+		return nil, "", errors.New("--config is empty")
 	}
-	data, err := readFile(path)
+	data, err = readFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("reading config: %w", err)
+		return nil, "", fmt.Errorf("reading config: %w", err)
+	}
+	return data, path, nil
+}
+
+// LoadConfig reads the config as ReadConfig does, validates it and resolves
+// the environment variables its keys name.
+func LoadConfig(getenv func(string) string, readFile func(string) ([]byte, error), path string, explicit bool) (*config.Config, error) {
+	data, source, err := ReadConfig(getenv, readFile, path, explicit)
+	if err != nil {
+		return nil, err
 	}
 	cfg, err := config.Load(data, getenv)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, invalidConfig(source, err)
 	}
 	return cfg, nil
+}
+
+// invalidConfig turns the problems of a config into an error that prints one
+// problem per line under a header naming the config.
+func invalidConfig(source string, err error) error {
+	var problems config.Problems
+	if !errors.As(err, &problems) {
+		return fmt.Errorf("%s: %w", source, err)
+	}
+	multi := command.NewMultiError(fmt.Sprintf("%s is not valid:", source))
+	for _, problem := range problems {
+		multi.Append(errors.New(problem.String()))
+	}
+	return multi
 }
 
 func runServer(ctx context.Context, cfg *config.Config) error {

@@ -29,8 +29,14 @@ func Run(args []string) int {
 // Commands returns the implemented commands.
 func Commands(_ context.Context, meta command.Meta) map[string]cli.CommandFactory {
 	return map[string]cli.CommandFactory{
+		"schema": func() (cli.Command, error) {
+			return &commands.SchemaCommand{Meta: meta}, nil
+		},
 		"server": func() (cli.Command, error) {
 			return &commands.ServerCommand{Meta: meta}, nil
+		},
+		"validate": func() (cli.Command, error) {
+			return &commands.ValidateCommand{Meta: meta}, nil
 		},
 		"version": func() (cli.Command, error) {
 			return &command.VersionCommand{Meta: meta}, nil
